@@ -101,12 +101,27 @@ class FridaEngine(private val ctx: Context) {
             val scriptFile = File(scriptsDir, "${script.id}.js")
             scriptFile.writeText(script.code)
 
+            // Spawn 模式在本虚拟机会触发 "Unable to perform ptrace cont: I/O error"，
+            // 因此默认走 Attach：先用 pidof 拿运行中进程的 PID，再 -p attach。
             val targetArg = when (script.mode) {
                 InjectMode.SPAWN -> "-f '$packageName'"
-                InjectMode.ATTACH -> "-n '$packageName'"
+                InjectMode.ATTACH -> {
+                    val pid = runCatching {
+                        val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "pidof $packageName"))
+                        val o = p.inputStream.bufferedReader().readText().trim()
+                        p.waitFor()
+                        o.split(Regex("\\s+")).firstOrNull()?.takeIf { it.all(Char::isDigit) }
+                    }.getOrNull()
+                    if (pid == null) {
+                        emit(script.name, packageName, LogEntry.Level.ERROR,
+                            "未找到运行中的进程！请先手动打开【$packageName】，再点注入。")
+                        throw IllegalStateException("目标应用未运行，请先打开应用")
+                    }
+                    emit(script.name, packageName, LogEntry.Level.INFO, "目标 PID: $pid")
+                    "-p $pid"
+                }
             }
-            // 关键修复：frida-inject 二进制已 patch（tcgetattr 检查恒容忍），
-            // 不再因 Android bionic 的 EINVAL(22) 崩溃，stdin 用默认即可。
+            // frida-inject 二进制已 patch（tcgetattr 检查恒容忍）。
             val injectCmd = "${injectBin.absolutePath} $targetArg -s '${scriptFile.absolutePath}' -e"
             val cmd = "chmod 755 ${injectBin.absolutePath} && $injectCmd 2>&1"
 
