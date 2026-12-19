@@ -28,6 +28,22 @@ jobs:
           xz -dk /tmp/fi-arm64.xz
           mv /tmp/fi-arm64 app/src/main/assets/frida-inject
           chmod +x app/src/main/assets/frida-inject
+
+      - name: Patch frida-inject (tolerate tcgetattr EINVAL on bionic)
+        run: |
+          python3 - <<'PY'
+          p = "app/src/main/assets/frida-inject"
+          d = bytearray(open(p, "rb").read())
+          # save_terminal_config: cmp w0,#0x19 (errno==ENOTTY) at file off 0x49a1a4
+          # -> cmp x0,x0 (always equal) so b.ne never throws on EINVAL(22)
+          off = 0x49a1a4
+          old = bytes(d[off:off+4])
+          print("bytes before:", old.hex())
+          assert old == bytes.fromhex("1f640071"), "unexpected bytes, frida version changed?"
+          d[off:off+4] = bytes.fromhex("1f0000eb")
+          open(p, "wb").write(d)
+          print("patched tcgetattr check -> always tolerate")
+          PY
           ls -lh app/src/main/assets/
 
       - name: Build Release APK
