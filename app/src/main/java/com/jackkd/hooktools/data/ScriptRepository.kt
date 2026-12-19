@@ -31,12 +31,12 @@ class ScriptRepository(private val ctx: Context) {
         file.writeText(gson.toJson(list))
     }
 
-    fun add(script: HookScript, list: MutableList<HookScript>): MutableList<HookScript> {
-        list.add(script); save(list); return list
+    fun add(script: HookScript, list: List<HookScript>): MutableList<HookScript> {
+        val newList = list.toMutableList(); newList.add(script); save(newList); return newList
     }
 
-    fun delete(id: String, list: MutableList<HookScript>): MutableList<HookScript> {
-        list.removeAll { it.id == id }; save(list); return list
+    fun delete(id: String, list: List<HookScript>): MutableList<HookScript> {
+        val newList = list.toMutableList(); newList.removeAll { it.id == id }; save(newList); return newList
     }
 
     fun update(list: MutableList<HookScript>) { save(list) }
