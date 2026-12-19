@@ -121,32 +121,33 @@ class FridaEngine(private val ctx: Context) {
             emit(script.name, packageName, LogEntry.Level.INFO, "stdin=PTY-PIPE (规避 tcgetattr EINVAL)")
 
             // ===== 建立 pipe：stdin(pipe读) + stdout(pipe写) + stderr(pipe写) =====
+            // 关键：frida-inject 对 stdin 调 tcgetattr，pipe 返回 ENOTTY(25) 被容忍；
+            //       /dev/null 在 Android bionic 下返回 EINVAL(22) 会崩溃。
             val stdinPipe = ParcelFileDescriptor.createPipe()   // [0]=读端给子进程, [1]=写端父进程
             val stdoutPipe = ParcelFileDescriptor.createPipe()  // [0]=读端父进程, [1]=写端子进程
             val stderrPipe = ParcelFileDescriptor.createPipe()
-            val fds = arrayOf(
-                stdinPipe[0].fileDescriptor,   // child stdin  <- pipe 读端
-                stdoutPipe[1].fileDescriptor,  // child stdout -> pipe 写端
-                stderrPipe[1].fileDescriptor   // child stderr -> pipe 写端
-            )
 
-            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd), null, null, fds)
+            val pb = ProcessBuilder("su", "-c", cmd)
+            pb.redirectInput(stdinPipe[0].fileDescriptor)   // child stdin  <- pipe 读端
+            pb.redirectOutput(stdoutPipe[1].fileDescriptor) // child stdout -> pipe 写端
+            pb.redirectError(stderrPipe[1].fileDescriptor)  // child stderr -> pipe 写端
+            val process = pb.start()
             // 父进程关闭不用的端，制造 EOF / 让读端能读到结束
             stdinPipe[1].close()    // 关闭 stdin 写端 -> 子进程读到 EOF
             stdoutPipe[1].close()
             stderrPipe[1].close()
 
             val output = StringBuilder()
-            // 读取 stdout
-            val outReader = BufferedReader(InputStreamReader(stdoutPipe[0].inputStream))
             var line: String?
+            // 读取 stdout
+            val outReader = BufferedReader(InputStreamReader(java.io.FileInputStream(stdoutPipe[0].fileDescriptor)))
             while (outReader.readLine().also { line = it } != null) {
                 val text = line ?: continue
                 output.appendLine("[out] $text")
                 emit(script.name, packageName, levelOf(text), text)
             }
             // 读取 stderr
-            val errReader = BufferedReader(InputStreamReader(stderrPipe[0].inputStream))
+            val errReader = BufferedReader(InputStreamReader(java.io.FileInputStream(stderrPipe[0].fileDescriptor)))
             while (errReader.readLine().also { line = it } != null) {
                 val text = line ?: continue
                 output.appendLine("[err] $text")
