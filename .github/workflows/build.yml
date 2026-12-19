@@ -23,7 +23,7 @@ jobs:
       - name: Download frida-inject
         run: |
           mkdir -p app/src/main/assets
-          FRIDA_VER=16.1.0
+          FRIDA_VER=15.2.2
           curl -sL -o /tmp/fi-arm64.xz "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-inject-${FRIDA_VER}-android-arm64.xz"
           xz -dk /tmp/fi-arm64.xz
           mv /tmp/fi-arm64 app/src/main/assets/frida-inject
@@ -34,9 +34,9 @@ jobs:
           python3 - <<'PY'
           p = "app/src/main/assets/frida-inject"
           d = bytearray(open(p, "rb").read())
-          # save_terminal_config: cmp w0,#0x19 (errno==ENOTTY) at file off 0x49a1a4
+          # save_terminal_config: cmp w0,#0x19 (errno==ENOTTY) at file off 0x36613c (frida 15.2.2 arm64)
           # -> cmp x0,x0 (always equal) so b.ne never throws on EINVAL(22)
-          off = 0x49a1a4
+          off = 0x36613c
           old = bytes(d[off:off+4])
           print("bytes before:", old.hex())
           assert old == bytes.fromhex("1f640071"), "unexpected bytes, frida version changed?"
