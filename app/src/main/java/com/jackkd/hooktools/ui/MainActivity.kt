@@ -79,7 +79,7 @@ fun HookToolsApp(
     scope: CoroutineScope
 ) {
     val ctx = LocalContext.current
-    var scripts by remember { mutableStateOf(repo.load()) }
+    var scripts by remember { mutableStateOf<List<HookScript>>(repo.load()) }
     var logs by remember { mutableStateOf(listOf<LogEntry>()) }
     var engineReady by remember { mutableStateOf(engine.isEngineReady()) }
     var selectedTab by remember { mutableIntStateOf(0) }
