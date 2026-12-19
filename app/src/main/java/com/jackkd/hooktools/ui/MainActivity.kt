@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -156,6 +158,12 @@ fun HookToolsApp(
                         val r = exportLogs(ctx, text)
                         Toast.makeText(ctx, r, Toast.LENGTH_LONG).show()
                     }
+                },
+                onCopy = {
+                    val text = logs.joinToString("\n") { it.toExportLine() }
+                    val cb = ctx.getSystemService(ClipboardManager::class.java)
+                    cb.setPrimaryClip(ClipData.newPlainText("HookTools日志", text))
+                    Toast.makeText(ctx, "日志已复制，共 ${logs.size} 条，可直接粘贴发送", Toast.LENGTH_LONG).show()
                 },
                 onDiagnose = {
                     scope.launch { engine.diagnose() }
@@ -377,16 +385,29 @@ fun LogsTab(
     logs: List<LogEntry>,
     onClear: () -> Unit,
     onExport: () -> Unit,
+    onCopy: () -> Unit,
     onDiagnose: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().padding(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("注入日志 (${logs.size})", fontSize = 18.sp)
-            Row {
-                TextButton(onClick = onDiagnose) { Text("诊断") }
-                TextButton(onClick = onExport) { Text("导出") }
-                TextButton(onClick = onClear) { Text("清空") }
+        Text("注入日志 (${logs.size})", fontSize = 18.sp)
+        Spacer(Modifier.height(6.dp))
+        // 按钮独占一行，避免被日志列表挤掉
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Button(onClick = onCopy, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.ContentCopy, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp)); Text("复制", fontSize = 12.sp)
+            }
+            Button(onClick = onExport, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Save, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp)); Text("导出", fontSize = 12.sp)
+            }
+            Button(onClick = onDiagnose, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.HealthAndSafety, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp)); Text("诊断", fontSize = 12.sp)
+            }
+            Button(onClick = onClear, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Delete, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp)); Text("清空", fontSize = 12.sp)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -411,10 +432,10 @@ fun LogsTab(
     }
 }
 
-/** 导出日志到 Download 目录，返回提示文本 */
+/** 导出日志到应用外部文件目录（无需权限），返回提示文本 */
 private suspend fun exportLogs(ctx: android.content.Context, text: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     try {
-        val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
         val name = "hooktools_log_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss").format(java.util.Date())}.txt"
         val file = java.io.File(dir, name)
         file.writeText("HookTools 日志导出\n时间: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(java.util.Date())}\n\n$text")
