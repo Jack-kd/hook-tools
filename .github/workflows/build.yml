@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -41,8 +44,15 @@ jobs:
           name: hooktools-release-apk
           path: app/build/outputs/apk/release/*.apk
 
-      - name: Create Release (on tag)
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publish to Release (tag: latest)
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: latest
+          name: HookTools Latest
+          body: |
+            自动编译产物，每次构建覆盖更新。
+            固定下载地址（供加速器插件使用）：
+            https://github.com/Jack-kd/hook-tools/releases/latest/download/app-release.apk
           files: app/build/outputs/apk/release/*.apk
+          draft: false
+          prerelease: false
