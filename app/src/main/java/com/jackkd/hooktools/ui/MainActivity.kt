@@ -412,7 +412,7 @@ fun LogsTab(
 }
 
 /** 导出日志到 Download 目录，返回提示文本 */
-private fun exportLogs(ctx: android.content.Context, text: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+private suspend fun exportLogs(ctx: android.content.Context, text: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     try {
         val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
         val name = "hooktools_log_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss").format(java.util.Date())}.txt"
