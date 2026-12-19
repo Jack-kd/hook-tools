@@ -2,15 +2,14 @@ name: Build HookTools APK
 
 on:
   push:
-    branches: [ main, master ]
-  workflow_dispatch:
-
-permissions:
-  contents: write
+    branches:
+      - main
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,38 +20,33 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Download frida-inject (arm64 & arm)
+      - name: Download frida-inject
         run: |
           mkdir -p app/src/main/assets
           FRIDA_VER=16.1.0
-          # arm64
           curl -sL -o /tmp/fi-arm64.xz "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-inject-${FRIDA_VER}-android-arm64.xz"
           xz -dk /tmp/fi-arm64.xz
           mv /tmp/fi-arm64 app/src/main/assets/frida-inject
           chmod +x app/src/main/assets/frida-inject
           ls -lh app/src/main/assets/
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
       - name: Build Release APK
-        run: ./gradlew assembleRelease --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: hooktools-release-apk
           path: app/build/outputs/apk/release/*.apk
 
-      - name: Publish to Release (tag: latest)
+      - name: Publish to Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: HookTools Latest
-          body: |
-            自动编译产物，每次构建覆盖更新。
-            固定下载地址（供加速器插件使用）：
-            https://github.com/Jack-kd/hook-tools/releases/latest/download/app-release.apk
+          body: "自动编译产物。固定下载: https://github.com/Jack-kd/hook-tools/releases/latest/download/app-release.apk"
           files: app/build/outputs/apk/release/*.apk
-          draft: false
-          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
