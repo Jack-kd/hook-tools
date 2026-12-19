@@ -20,8 +20,9 @@ import java.util.Date
  *
  * 关键修复(2026-12-19)：frida-inject 的 save_terminal_config() 会对 stdin 调 tcgetattr，
  * 只容忍 ENOTTY(25)。Android bionic 下 /dev/null 返回 EINVAL(22) 会直接崩溃(exit=4)。
- * 解决：命令前加 "cat /dev/null |"，让 frida-inject 的 stdin 成为真正的 pipe，
- * pipe 的 tcgetattr 返回 ENOTTY(25)，被 frida-inject 容忍。
+ * 解决：在构建时 patch frida-inject 二进制，把 save_terminal_config 中
+ * "cmp w0,#0x19(ENOTTY)" 改为 "cmp x0,x0"(恒相等)，使任何 errno 都被容忍。
+ * 这样 Android bionic 返回 EINVAL(22) 时不再崩溃(exit=4)。
  */
 class FridaEngine(private val ctx: Context) {
 
@@ -104,12 +105,10 @@ class FridaEngine(private val ctx: Context) {
                 InjectMode.SPAWN -> "-f '$packageName'"
                 InjectMode.ATTACH -> "-n '$packageName'"
             }
-            // 关键修复：用管道喂 stdin。frida-inject 对 stdin 调 tcgetattr：
-            //   - pipe   -> ENOTTY(25) 被容忍 ✓
-            //   - /dev/null (bionic) -> EINVAL(22) 崩溃 ✗
-            // "cat /dev/null |" 让 frida-inject 的 stdin 成为真正的 pipe，且立即 EOF。
+            // 关键修复：frida-inject 二进制已 patch（tcgetattr 检查恒容忍），
+            // 不再因 Android bionic 的 EINVAL(22) 崩溃，stdin 用默认即可。
             val injectCmd = "${injectBin.absolutePath} $targetArg -s '${scriptFile.absolutePath}' -e"
-            val cmd = "chmod 755 ${injectBin.absolutePath} && cat /dev/null | $injectCmd 2>&1"
+            val cmd = "chmod 755 ${injectBin.absolutePath} && $injectCmd 2>&1"
 
             // ===== 探针式诊断日志 =====
             emit(script.name, packageName, LogEntry.Level.INFO, "========== 注入诊断 ==========")
@@ -121,7 +120,7 @@ class FridaEngine(private val ctx: Context) {
             emit(script.name, packageName, LogEntry.Level.INFO,
                 "引擎: ${injectBin.absolutePath} (存在=${injectBin.exists()}, 可执行=${injectBin.canExecute()})")
             emit(script.name, packageName, LogEntry.Level.INFO, "执行命令: $cmd")
-            emit(script.name, packageName, LogEntry.Level.INFO, "stdin=管道(cat /dev/null)，规避 tcgetattr EINVAL")
+            emit(script.name, packageName, LogEntry.Level.INFO, "引擎已patch: tcgetattr EINVAL 恒容忍")
 
             val process = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
             val output = StringBuilder()
