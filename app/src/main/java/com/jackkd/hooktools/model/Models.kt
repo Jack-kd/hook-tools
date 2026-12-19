@@ -12,7 +12,7 @@ data class HookScript(
     var code: String,
     var packageTargets: MutableList<String> = mutableListOf(),
     var enabled: Boolean = true,
-    var mode: InjectMode = InjectMode.SPAWN,
+    var mode: InjectMode = InjectMode.ATTACH,
     var builtin: Boolean = false
 )
 
