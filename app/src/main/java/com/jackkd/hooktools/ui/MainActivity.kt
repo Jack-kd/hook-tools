@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +28,7 @@ import androidx.core.content.ContextCompat
 import com.jackkd.hooktools.data.AppManager
 import com.jackkd.hooktools.data.ScriptRepository
 import com.jackkd.hooktools.engine.FridaEngine
+import com.jackkd.hooktools.engine.ProbeEngine
 import com.jackkd.hooktools.model.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +39,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var repo: ScriptRepository
     private lateinit var engine: FridaEngine
     private lateinit var appManager: AppManager
+    private lateinit var probeEngine: ProbeEngine
     private val appScope = CoroutineScope(Dispatchers.Main)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,6 +47,7 @@ class MainActivity : ComponentActivity() {
         repo = ScriptRepository(this)
         engine = FridaEngine(this)
         appManager = AppManager(this)
+        probeEngine = ProbeEngine(this)
 
         // 通知权限
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -55,7 +59,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                HookToolsApp(repo, engine, appManager, appScope)
+                HookToolsApp(repo, engine, probeEngine, appManager, appScope)
             }
         }
     }
@@ -70,6 +74,7 @@ class MainActivity : ComponentActivity() {
 fun HookToolsApp(
     repo: ScriptRepository,
     engine: FridaEngine,
+    probeEngine: ProbeEngine,
     appManager: AppManager,
     scope: CoroutineScope
 ) {
@@ -120,6 +125,12 @@ fun HookToolsApp(
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.Search, null) },
+                    label = { Text("探测") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Default.Settings, null) },
                     label = { Text("引擎") }
                 )
@@ -127,11 +138,18 @@ fun HookToolsApp(
         }
     ) { padding ->
         when (selectedTab) {
-            0 -> ScriptsTab(scripts, { scripts = it }, onEdit = { s ->
-                editingScript = s; showEditor = true
-            }, engine, appManager, ctx, scope)
+            0 -> ScriptsTab(
+                scripts = scripts,
+                onScriptsChange = { scripts = it },
+                onEdit = { s -> editingScript = s; showEditor = true },
+                engine = engine,
+                appManager = appManager,
+                ctx = ctx,
+                scope = scope
+            )
             1 -> LogsTab(logs, onClear = { logs = emptyList() })
-            2 -> EngineTab(engineReady, { engineReady = it }, engine, ctx, scope)
+            2 -> ProbeScreen(appManager, probeEngine, scope)
+            3 -> EngineTab(engineReady, { engineReady = it }, engine, ctx, scope)
         }
     }
 
