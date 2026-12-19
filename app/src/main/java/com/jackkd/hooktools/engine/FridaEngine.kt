@@ -42,6 +42,14 @@ class FridaEngine(private val ctx: Context) {
         out.contains("uid=0")
     }.getOrDefault(false)
 
+    /** 检测系统是否有 script 命令（用于提供伪终端） */
+    private fun hasScriptCommand(): Boolean = runCatching {
+        val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "command -v script"))
+        val out = p.inputStream.bufferedReader().readText().trim()
+        p.waitFor()
+        out.isNotEmpty() && out.contains("script")
+    }.getOrDefault(false)
+
     /** 注入脚本到目标应用 */
     suspend fun inject(script: HookScript, packageName: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -57,11 +65,18 @@ class FridaEngine(private val ctx: Context) {
                 InjectMode.SPAWN -> "-f '$packageName'"
                 InjectMode.ATTACH -> "-n '$packageName'"
             }
-            // -e eternalize: 注入后脚本常驻，frida-inject 退出
-            val cmd = "chmod 755 ${injectBin.absolutePath} && " +
-                      "${injectBin.absolutePath} $targetArg -s '${scriptFile.absolutePath}' -e 2>&1"
+            // 关键修复：frida-inject 在非 TTY（管道）下会 tcgetattr 失败并 exit=4
+            // 用 script 分配伪终端；没有 script 时回退到 </dev/null
+            val injectCmd = "${injectBin.absolutePath} $targetArg -s '${scriptFile.absolutePath}' -e"
+            val hasScript = hasScriptCommand()
+            val cmd = if (hasScript) {
+                "chmod 755 ${injectBin.absolutePath} && script -q -c \"$injectCmd\" /dev/null"
+            } else {
+                "chmod 755 ${injectBin.absolutePath} && $injectCmd </dev/null"
+            }
 
             emitLog(script.name, packageName, LogEntry.Level.INFO, "执行命令: $cmd")
+            emitLog(script.name, packageName, LogEntry.Level.INFO, "PTY模式: $hasScript")
 
             val process = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
             val output = StringBuilder()
