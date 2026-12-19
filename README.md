@@ -11,6 +11,7 @@
 - 实时日志中心（捕获脚本输出）
 - 内置脚本模板：Java Hook / Flutter Dart 探测 / SSL Pinning 绕过
 - 引擎管理：一键释放 frida-inject、Root 检测
+- **快速探测目标应用**：静态分析 APK，显示架构/是否 Flutter/是否加固/so 数量，自动判断能否 hook
 
 ## 技术架构
 
