@@ -132,8 +132,13 @@ class FridaEngine(private val ctx: Context) {
             emit(script.name, packageName, LogEntry.Level.INFO, "脚本名称: ${script.name}")
             emit(script.name, packageName, LogEntry.Level.INFO,
                 "脚本文件: ${scriptFile.absolutePath} (${scriptFile.length()} bytes, ${script.code.lines().size} 行)")
+            val engineVer = runCatching {
+                val p = Runtime.getRuntime().exec(arrayOf(injectBin.absolutePath, "--version"))
+                p.inputStream.bufferedReader().readText().trim().takeLast(20)
+            }.getOrDefault("?")
             emit(script.name, packageName, LogEntry.Level.INFO,
                 "引擎: ${injectBin.absolutePath} (存在=${injectBin.exists()}, 可执行=${injectBin.canExecute()})")
+            emit(script.name, packageName, LogEntry.Level.INFO, "引擎版本: $engineVer (期望 15.2.2)")
             emit(script.name, packageName, LogEntry.Level.INFO, "执行命令: $cmd")
             emit(script.name, packageName, LogEntry.Level.INFO, "引擎已patch: tcgetattr EINVAL 恒容忍")
 
