@@ -43,3 +43,5 @@ GitHub Actions 自动编译：
 
 基于 Frida 引擎，支持 Java/Kotlin 层、Native C/C++ 层、Flutter/Dart AOT 层、
 系统应用、Unity/IL2CPP 游戏等 Android 上层所有类型（内核层除外）。
+
+<!-- build trigger 2 -->
