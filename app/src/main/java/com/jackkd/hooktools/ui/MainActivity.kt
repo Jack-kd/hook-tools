@@ -147,7 +147,20 @@ fun HookToolsApp(
                 ctx = ctx,
                 scope = scope
             )
-            1 -> LogsTab(logs, onClear = { logs = emptyList() })
+            1 -> LogsTab(
+                logs = logs,
+                onClear = { logs = emptyList() },
+                onExport = {
+                    val text = logs.joinToString("\n") { it.toExportLine() }
+                    scope.launch {
+                        val r = exportLogs(ctx, text)
+                        Toast.makeText(ctx, r, Toast.LENGTH_LONG).show()
+                    }
+                },
+                onDiagnose = {
+                    scope.launch { engine.diagnose() }
+                }
+            )
             2 -> ProbeScreen(appManager, probeEngine, scope)
             3 -> EngineTab(engineReady, { engineReady = it }, engine, ctx, scope)
         }
@@ -360,12 +373,21 @@ fun ScriptEditorDialog(
 }
 
 @Composable
-fun LogsTab(logs: List<LogEntry>, onClear: () -> Unit) {
+fun LogsTab(
+    logs: List<LogEntry>,
+    onClear: () -> Unit,
+    onExport: () -> Unit,
+    onDiagnose: () -> Unit
+) {
     Column(Modifier.fillMaxSize().padding(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
             Text("注入日志 (${logs.size})", fontSize = 18.sp)
-            Button(onClick = onClear) { Text("清空") }
+            Row {
+                TextButton(onClick = onDiagnose) { Text("诊断") }
+                TextButton(onClick = onExport) { Text("导出") }
+                TextButton(onClick = onClear) { Text("清空") }
+            }
         }
         Spacer(Modifier.height(8.dp))
         LazyColumn(Modifier.fillMaxSize()) {
@@ -386,6 +408,19 @@ fun LogsTab(logs: List<LogEntry>, onClear: () -> Unit) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
             }
         }
+    }
+}
+
+/** 导出日志到 Download 目录，返回提示文本 */
+private fun exportLogs(ctx: android.content.Context, text: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    try {
+        val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+        val name = "hooktools_log_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss").format(java.util.Date())}.txt"
+        val file = java.io.File(dir, name)
+        file.writeText("HookTools 日志导出\n时间: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(java.util.Date())}\n\n$text")
+        "已导出: ${file.absolutePath}"
+    } catch (e: Exception) {
+        "导出失败: ${e.message}"
     }
 }
 
