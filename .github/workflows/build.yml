@@ -1,0 +1,51 @@
+name: Build HookTools APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Download frida-inject (arm64 & arm)
+        run: |
+          mkdir -p app/src/main/assets
+          FRIDA_VER=16.1.0
+          # arm64
+          curl -sL -o /tmp/fi-arm64.xz "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-inject-${FRIDA_VER}-android-arm64.xz"
+          xz -dk /tmp/fi-arm64.xz
+          mv /tmp/fi-arm64 app/src/main/assets/frida-inject
+          chmod +x app/src/main/assets/frida-inject
+          ls -lh app/src/main/assets/
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Release APK
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hooktools-release-apk
+          path: app/build/outputs/apk/release/*.apk
+
+      - name: Create Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/outputs/apk/release/*.apk
