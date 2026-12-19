@@ -26,6 +26,8 @@ data class LogEntry(
     val time: String
 ) {
     enum class Level { INFO, OK, ERROR, WARN }
+
+    fun toExportLine(): String = "[$time] [$level] $scriptName -> $packageName | $message"
 }
 
 /** 目标应用 */
