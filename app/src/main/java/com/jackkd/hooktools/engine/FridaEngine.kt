@@ -1,7 +1,6 @@
 package com.jackkd.hooktools.engine
 
 import android.content.Context
-import android.os.ParcelFileDescriptor
 import com.jackkd.hooktools.model.HookScript
 import com.jackkd.hooktools.model.InjectMode
 import com.jackkd.hooktools.model.LogEntry
@@ -21,7 +20,7 @@ import java.util.Date
  *
  * 关键修复(2026-12-19)：frida-inject 的 save_terminal_config() 会对 stdin 调 tcgetattr，
  * 只容忍 ENOTTY(25)。Android bionic 下 /dev/null 返回 EINVAL(22) 会直接崩溃(exit=4)。
- * 解决：用 ParcelFileDescriptor.createPipe() 把子进程 stdin 接成真正的 pipe，
+ * 解决：命令前加 "cat /dev/null |"，让 frida-inject 的 stdin 成为真正的 pipe，
  * pipe 的 tcgetattr 返回 ENOTTY(25)，被 frida-inject 容忍。
  */
 class FridaEngine(private val ctx: Context) {
@@ -105,8 +104,12 @@ class FridaEngine(private val ctx: Context) {
                 InjectMode.SPAWN -> "-f '$packageName'"
                 InjectMode.ATTACH -> "-n '$packageName'"
             }
-            val cmd = "chmod 755 ${injectBin.absolutePath} && " +
-                      "${injectBin.absolutePath} $targetArg -s '${scriptFile.absolutePath}' -e"
+            // 关键修复：用管道喂 stdin。frida-inject 对 stdin 调 tcgetattr：
+            //   - pipe   -> ENOTTY(25) 被容忍 ✓
+            //   - /dev/null (bionic) -> EINVAL(22) 崩溃 ✗
+            // "cat /dev/null |" 让 frida-inject 的 stdin 成为真正的 pipe，且立即 EOF。
+            val injectCmd = "${injectBin.absolutePath} $targetArg -s '${scriptFile.absolutePath}' -e"
+            val cmd = "chmod 755 ${injectBin.absolutePath} && cat /dev/null | $injectCmd 2>&1"
 
             // ===== 探针式诊断日志 =====
             emit(script.name, packageName, LogEntry.Level.INFO, "========== 注入诊断 ==========")
@@ -118,44 +121,18 @@ class FridaEngine(private val ctx: Context) {
             emit(script.name, packageName, LogEntry.Level.INFO,
                 "引擎: ${injectBin.absolutePath} (存在=${injectBin.exists()}, 可执行=${injectBin.canExecute()})")
             emit(script.name, packageName, LogEntry.Level.INFO, "执行命令: $cmd")
-            emit(script.name, packageName, LogEntry.Level.INFO, "stdin=PTY-PIPE (规避 tcgetattr EINVAL)")
+            emit(script.name, packageName, LogEntry.Level.INFO, "stdin=管道(cat /dev/null)，规避 tcgetattr EINVAL")
 
-            // ===== 建立 pipe：stdin(pipe读) + stdout(pipe写) + stderr(pipe写) =====
-            // 关键：frida-inject 对 stdin 调 tcgetattr，pipe 返回 ENOTTY(25) 被容忍；
-            //       /dev/null 在 Android bionic 下返回 EINVAL(22) 会崩溃。
-            val stdinPipe = ParcelFileDescriptor.createPipe()   // [0]=读端给子进程, [1]=写端父进程
-            val stdoutPipe = ParcelFileDescriptor.createPipe()  // [0]=读端父进程, [1]=写端子进程
-            val stderrPipe = ParcelFileDescriptor.createPipe()
-
-            val pb = ProcessBuilder("su", "-c", cmd)
-            pb.redirectInput(stdinPipe[0].fileDescriptor)   // child stdin  <- pipe 读端
-            pb.redirectOutput(stdoutPipe[1].fileDescriptor) // child stdout -> pipe 写端
-            pb.redirectError(stderrPipe[1].fileDescriptor)  // child stderr -> pipe 写端
-            val process = pb.start()
-            // 父进程关闭不用的端，制造 EOF / 让读端能读到结束
-            stdinPipe[1].close()    // 关闭 stdin 写端 -> 子进程读到 EOF
-            stdoutPipe[1].close()
-            stderrPipe[1].close()
-
+            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
             val output = StringBuilder()
             var line: String?
-            // 读取 stdout
-            val outReader = BufferedReader(InputStreamReader(java.io.FileInputStream(stdoutPipe[0].fileDescriptor)))
-            while (outReader.readLine().also { line = it } != null) {
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            while (reader.readLine().also { line = it } != null) {
                 val text = line ?: continue
-                output.appendLine("[out] $text")
+                output.appendLine(text)
                 emit(script.name, packageName, levelOf(text), text)
             }
-            // 读取 stderr
-            val errReader = BufferedReader(InputStreamReader(java.io.FileInputStream(stderrPipe[0].fileDescriptor)))
-            while (errReader.readLine().also { line = it } != null) {
-                val text = line ?: continue
-                output.appendLine("[err] $text")
-                emit(script.name, packageName, levelOf(text), "[stderr] $text")
-            }
-
             val exitCode = process.waitFor()
-            stdinPipe[0].close(); stdoutPipe[0].close(); stderrPipe[0].close()
 
             emit(script.name, packageName, LogEntry.Level.INFO, "========== 注入结束 ==========")
             emit(script.name, packageName, LogEntry.Level.INFO, "退出码: $exitCode")
