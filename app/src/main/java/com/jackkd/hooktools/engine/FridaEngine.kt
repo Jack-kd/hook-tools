@@ -123,9 +123,18 @@ class FridaEngine(private val ctx: Context) {
             }
             // frida-inject 二进制已 patch（tcgetattr 检查恒容忍）。
             val injectCmd = "${injectBin.absolutePath} $targetArg -s '${scriptFile.absolutePath}' -e"
-            // 关键：Android SELinux enforcing 会拒绝目标进程 dlopen frida-agent.so，
-            // 导致 "Process ... refused to load frida-agent"。注入前临时设为 permissive。
-            val cmd = "setenforce 0 2>/dev/null; chmod 755 ${injectBin.absolutePath} && $injectCmd 2>&1"
+            // ===== 诊断版：setenforce + FRIDA_DEBUG + 注入后 SELinux 回读 =====
+            // FRIDA_DEBUG 会打印 agent 注入的完整过程，定位 "refused to load frida-agent" 根因。
+            val debugLog = File(ctx.filesDir, "inject_debug.log")
+            val cmd = "setenforce 0 2>/dev/null; " +
+                "ENF1=\$(getenforce 2>/dev/null); " +
+                "FRIDA_DEBUG=* $injectCmd > ${debugLog.absolutePath} 2>&1; " +
+                "RC=\$?; " +
+                "ENF2=\$(getenforce 2>/dev/null); " +
+                "echo 'SELINUX_BEFORE='\$ENF1' AFTER='\$ENF2' RC='\$RC'; " +
+                "echo '--- DEBUG关键行(含error/agent/inject/memfd) ---'; " +
+                "grep -iE 'error|agent|inject|memfd|dlopen|ptrace|fail' ${debugLog.absolutePath} | tail -n 40; " +
+                "exit \$RC"
 
             // ===== 探针式诊断日志 =====
             emit(script.name, packageName, LogEntry.Level.INFO, "========== 注入诊断 ==========")
