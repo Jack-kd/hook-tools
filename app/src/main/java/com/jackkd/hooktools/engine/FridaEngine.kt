@@ -127,13 +127,11 @@ class FridaEngine(private val ctx: Context) {
             // FRIDA_DEBUG 会打印 agent 注入的完整过程，定位 "refused to load frida-agent" 根因。
             val debugLog = File(ctx.filesDir, "inject_debug.log")
             val cmd = "setenforce 0 2>/dev/null; " +
-                "ENF1=\$(getenforce 2>/dev/null); " +
                 "FRIDA_DEBUG=* $injectCmd > ${debugLog.absolutePath} 2>&1; " +
                 "RC=\$?; " +
-                "ENF2=\$(getenforce 2>/dev/null); " +
-                "echo 'SELINUX_BEFORE='\$ENF1' AFTER='\$ENF2' RC='\$RC'; " +
-                "echo '--- DEBUG关键行(含error/agent/inject/memfd) ---'; " +
-                "grep -iE 'error|agent|inject|memfd|dlopen|ptrace|fail' ${debugLog.absolutePath} | tail -n 40; " +
+                "echo 'RC='\$RC 'ENF='\$(getenforce 2>/dev/null); " +
+                "echo '--- DEBUG LOG (head 80) ---'; " +
+                "head -n 80 ${debugLog.absolutePath}; " +
                 "exit \$RC"
 
             // ===== 探针式诊断日志 =====
