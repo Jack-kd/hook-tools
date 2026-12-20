@@ -123,7 +123,9 @@ class FridaEngine(private val ctx: Context) {
             }
             // frida-inject 二进制已 patch（tcgetattr 检查恒容忍）。
             val injectCmd = "${injectBin.absolutePath} $targetArg -s '${scriptFile.absolutePath}' -e"
-            val cmd = "chmod 755 ${injectBin.absolutePath} && $injectCmd 2>&1"
+            // 关键：Android SELinux enforcing 会拒绝目标进程 dlopen frida-agent.so，
+            // 导致 "Process ... refused to load frida-agent"。注入前临时设为 permissive。
+            val cmd = "setenforce 0 2>/dev/null; chmod 755 ${injectBin.absolutePath} && $injectCmd 2>&1"
 
             // ===== 探针式诊断日志 =====
             emit(script.name, packageName, LogEntry.Level.INFO, "========== 注入诊断 ==========")
@@ -141,6 +143,17 @@ class FridaEngine(private val ctx: Context) {
             emit(script.name, packageName, LogEntry.Level.INFO, "引擎版本: $engineVer (期望 15.2.2)")
             emit(script.name, packageName, LogEntry.Level.INFO, "执行命令: $cmd")
             emit(script.name, packageName, LogEntry.Level.INFO, "引擎已patch: tcgetattr EINVAL 恒容忍")
+            val selinuxBefore = runCatching {
+                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "getenforce"))
+                p.inputStream.bufferedReader().readText().trim()
+            }.getOrDefault("?")
+            emit(script.name, packageName, LogEntry.Level.INFO, "SELinux(注入前): $selinuxBefore")
+            val procAlive = runCatching {
+                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "pidof $packageName"))
+                val o = p.inputStream.bufferedReader().readText().trim()
+                if (o.isEmpty()) "进程已退出!" else "进程存活: $o"
+            }.getOrDefault("?")
+            emit(script.name, packageName, LogEntry.Level.INFO, "目标进程状态: $procAlive")
 
             val process = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
             val output = StringBuilder()
