@@ -126,13 +126,10 @@ class FridaEngine(private val ctx: Context) {
             // ===== 诊断版：setenforce + FRIDA_DEBUG + 注入后 SELinux 回读 =====
             // FRIDA_DEBUG 会打印 agent 注入的完整过程，定位 "refused to load frida-agent" 根因。
             val debugLog = File(ctx.filesDir, "inject_debug.log")
-            val cmd = "setenforce 0 2>/dev/null; " +
-                "FRIDA_DEBUG=* $injectCmd > ${debugLog.absolutePath} 2>&1; " +
-                "RC=\$?; " +
-                "echo 'RC='\$RC 'ENF='\$(getenforce 2>/dev/null); " +
-                "echo '--- DEBUG LOG (head 80) ---'; " +
-                "head -n 80 ${debugLog.absolutePath}; " +
-                "exit \$RC"
+            if (debugLog.exists()) debugLog.delete()
+            // 诊断：FRIDA_DEBUG 写入独立文件，注入后由 App 直接读取文件内容打印，
+            // 完全避开 su shell 里的变量/管道/重定向兼容问题。
+            val cmd = "setenforce 0 2>/dev/null; FRIDA_DEBUG=* $injectCmd > ${debugLog.absolutePath} 2>&1"
 
             // ===== 探针式诊断日志 =====
             emit(script.name, packageName, LogEntry.Level.INFO, "========== 注入诊断 ==========")
@@ -175,6 +172,26 @@ class FridaEngine(private val ctx: Context) {
 
             emit(script.name, packageName, LogEntry.Level.INFO, "========== 注入结束 ==========")
             emit(script.name, packageName, LogEntry.Level.INFO, "退出码: $exitCode")
+
+            // 直接读 FRIDA_DEBUG 日志文件内容（App 自身权限可读），打印关键行
+            if (debugLog.exists()) {
+                val dbg = debugLog.readText()
+                emit(script.name, packageName, LogEntry.Level.INFO,
+                    "===== FRIDA_DEBUG 日志 (${dbg.lines().size} 行) =====")
+                dbg.lines()
+                    .filter { it.contains("error", true) || it.contains("fail", true) ||
+                        it.contains("agent", true) || it.contains("memfd", true) ||
+                        it.contains("dlopen", true) || it.contains("inject", true) ||
+                        it.contains("ptrace", true) || it.contains("spawn", true) ||
+                        it.contains(" seized", true) || it.contains("attach", true) }
+                    .takeLast(50)
+                    .forEach { emit(script.name, packageName, LogEntry.Level.INFO, "DBG| $it") }
+                if (dbg.isBlank()) {
+                    emit(script.name, packageName, LogEntry.Level.WARN, "DBG日志为空——frida-inject 未能启动或立即退出")
+                }
+            } else {
+                emit(script.name, packageName, LogEntry.Level.WARN, "DBG日志文件不存在——su 重定向可能失败")
+            }
 
             if (exitCode != 0) {
                 val detail = output.toString().ifEmpty { "(无输出)" }
