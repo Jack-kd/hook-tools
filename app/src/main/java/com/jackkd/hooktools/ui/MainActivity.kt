@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var appManager: AppManager
     private lateinit var probeEngine: ProbeEngine
     private val appScope = CoroutineScope(Dispatchers.Main)
+    private var onScriptImported: ((String, String) -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,7 +62,12 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                HookToolsApp(repo, engine, probeEngine, appManager, appScope)
+                HookToolsApp(
+                    repo = repo, engine = engine, probeEngine = probeEngine,
+                    appManager = appManager, scope = appScope,
+                    onPickFile = { importFileLauncher.launch(arrayOf("*/*")) },
+                    onImportCallback = { cb -> onScriptImported = cb }
+                )
             }
         }
     }
@@ -69,6 +75,22 @@ class MainActivity : ComponentActivity() {
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* ignore */ }
+
+    private val importFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+            } ?: "导入脚本.js"
+            val code = contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() } ?: ""
+            onScriptImported?.invoke(name, code)
+        } catch (e: Exception) {
+            Toast.makeText(this, "读取文件失败: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,13 +100,34 @@ fun HookToolsApp(
     engine: FridaEngine,
     probeEngine: ProbeEngine,
     appManager: AppManager,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    onPickFile: () -> Unit,
+    onImportCallback: ((String, String) -> Unit) -> Unit
 ) {
     val ctx = LocalContext.current
     var scripts by remember { mutableStateOf<List<HookScript>>(repo.load()) }
     var logs by remember { mutableStateOf(listOf<LogEntry>()) }
     var engineReady by remember { mutableStateOf(engine.isEngineReady()) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var clipboardInput by remember { mutableStateOf("") }
+
+    // 接收文件导入结果：创建脚本并打开编辑器
+    LaunchedEffect(Unit) {
+        onImportCallback { name, code ->
+            val cleanName = name.substringAfterLast('/').removeSuffix(".js").ifBlank { "导入脚本" }
+            val s = ScriptRepository.builtinTemplates().first().copy(
+                name = cleanName,
+                code = code,
+                packageTargets = mutableListOf(),
+                builtin = false
+            )
+            scripts = repo.add(s, scripts)
+            editingScript = s
+            showEditor = true
+            Toast.makeText(ctx, "已导入脚本: $cleanName (${code.lines().size} 行)", Toast.LENGTH_LONG).show()
+        }
+    }
 
     // 收集日志
     LaunchedEffect(Unit) {
@@ -102,6 +145,9 @@ fun HookToolsApp(
             TopAppBar(
                 title = { Text("HookTools") },
                 actions = {
+                    IconButton(onClick = { showImportDialog = true }) {
+                        Icon(Icons.Default.FileDownload, "导入脚本")
+                    }
                     IconButton(onClick = {
                         scripts = repo.add(ScriptRepository.builtinTemplates().first().copy(
                             name = "新脚本", code = "// 在此编写 Frida 脚本\n", builtin = false
@@ -172,6 +218,33 @@ fun HookToolsApp(
             2 -> ProbeScreen(appManager, probeEngine, scope)
             3 -> EngineTab(engineReady, { engineReady = it }, engine, ctx, scope)
         }
+    }
+
+    if (showImportDialog) {
+        ImportScriptDialog(
+            clipboardText = clipboardInput,
+            onClipboardChange = { clipboardInput = it },
+            onPickFile = {
+                showImportDialog = false
+                onPickFile()
+            },
+            onImportClipboard = {
+                val code = clipboardInput
+                val s = ScriptRepository.builtinTemplates().first().copy(
+                    name = "粘贴导入_${java.text.SimpleDateFormat("HHmmss").format(java.util.Date())}",
+                    code = code,
+                    packageTargets = mutableListOf(),
+                    builtin = false
+                )
+                scripts = repo.add(s, scripts)
+                editingScript = s
+                showEditor = true
+                showImportDialog = false
+                clipboardInput = ""
+                Toast.makeText(ctx, "已从剪贴板导入 (${code.lines().size} 行)", Toast.LENGTH_LONG).show()
+            },
+            onDismiss = { showImportDialog = false }
+        )
     }
 
     if (showEditor && editingScript != null) {
@@ -499,5 +572,43 @@ fun EngineTab(
             "4. 成功/失败详情到【日志】页查看",
             fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+fun ImportScriptDialog(
+    clipboardText: String,
+    onClipboardChange: (String) -> Unit,
+    onPickFile: () -> Unit,
+    onImportClipboard: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp)) {
+                Text("导入脚本", fontSize = 20.sp)
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onPickFile, Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.FolderOpen, null)
+                    Spacer(Modifier.width(8.dp)); Text("从文件导入 (.js / .txt)")
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("或从剪贴板粘贴：", fontSize = 14.sp)
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = clipboardText, onValueChange = onClipboardChange,
+                    label = { Text("粘贴 Frida JavaScript 代码") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp),
+                    maxLines = 20
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onDismiss, Modifier.weight(1f)) { Text("取消") }
+                    Button(onClick = onImportClipboard, Modifier.weight(1f),
+                        enabled = clipboardText.isNotBlank()) { Text("导入粘贴内容") }
+                }
+            }
+        }
     }
 }
