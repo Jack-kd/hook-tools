@@ -112,6 +112,17 @@ fun HookToolsApp(
     var showImportDialog by remember { mutableStateOf(false) }
     var clipboardInput by remember { mutableStateOf("") }
 
+    // 收集日志
+    LaunchedEffect(Unit) {
+        engine.logs.collectLatest { entry ->
+            logs = (logs + entry).takeLast(500)
+        }
+    }
+
+    // 编辑脚本状态
+    var editingScript by remember { mutableStateOf<HookScript?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+
     // 接收文件导入结果：创建脚本并打开编辑器
     LaunchedEffect(Unit) {
         onImportCallback { name, code ->
@@ -128,17 +139,6 @@ fun HookToolsApp(
             Toast.makeText(ctx, "已导入脚本: $cleanName (${code.lines().size} 行)", Toast.LENGTH_LONG).show()
         }
     }
-
-    // 收集日志
-    LaunchedEffect(Unit) {
-        engine.logs.collectLatest { entry ->
-            logs = (logs + entry).takeLast(500)
-        }
-    }
-
-    // 编辑脚本状态
-    var editingScript by remember { mutableStateOf<HookScript?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
