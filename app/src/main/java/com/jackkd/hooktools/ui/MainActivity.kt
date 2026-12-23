@@ -193,7 +193,9 @@ fun HookToolsApp(
                 },
                 onDiagnose = {
                     scope.launch { engine.diagnose() }
-                }
+                },
+                ctx = ctx,
+                scope = scope
             )
             2 -> ProbeScreen(appManager, probeEngine, scope)
             3 -> EngineTab(engineReady, { engineReady = it }, engine, ctx, scope)
@@ -467,54 +469,120 @@ fun LogsTab(
     onClear: () -> Unit,
     onExport: () -> Unit,
     onCopy: () -> Unit,
-    onDiagnose: () -> Unit
+    onDiagnose: () -> Unit,
+    ctx: android.content.Context,
+    scope: CoroutineScope
 ) {
-    var filter by remember { mutableStateOf(com.jackkd.hooktools.model.LogSource.SOFTWARE) }
-    var showAll by remember { mutableStateOf(true) }
-    val shown = if (showAll) logs else logs.filter { it.source == filter }
-    Column(Modifier.fillMaxSize().padding(8.dp)) {
-        Text("注入日志 (${shown.size}/${logs.size})", fontSize = 18.sp)
-        Spacer(Modifier.height(4.dp))
-        // 来源筛选：全部 / 软件 / 脚本 / 目标
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            FilterChip(selected = showAll, onClick = { showAll = true }, label = { Text("全部", fontSize = 12.sp) })
-            for (s in com.jackkd.hooktools.model.LogSource.values()) {
-                FilterChip(
-                    selected = !showAll && filter == s,
-                    onClick = { showAll = false; filter = s },
-                    label = { Text(s.name.lowercase().replaceFirstChar { it.uppercase() }, fontSize = 12.sp) }
-                )
+    // 按包名分组（曾经注入过的软件）
+    var selectedPkg by remember { mutableStateOf<String?>(null) }
+    var sourceFilter by remember { mutableStateOf<LogSource?>(null) }
+
+    val pkgGroups = remember(logs) {
+        logs.groupBy { it.packageName }
+            .mapValues { (_, list) -> list }
+            .toList()
+            .sortedByDescending { (_, list) -> list.maxOfOrNull { it.id } ?: 0L }
+    }
+
+    if (selectedPkg == null) {
+        // ===== 第一级：注入过的软件卡片 =====
+        Column(Modifier.fillMaxSize().padding(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("注入过的软件 (${pkgGroups.size})", fontSize = 18.sp, modifier = Modifier.weight(1f))
+                OutlinedButton(onClick = onDiagnose,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("诊断", fontSize = 12.sp) }
+                OutlinedButton(onClick = onClear,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("清空", fontSize = 12.sp) }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (pkgGroups.isEmpty()) {
+                Text("还没有日志。先去【脚本】页注入一次，这里会出现目标软件卡片。", fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            }
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(pkgGroups) { (pkg, entries) ->
+                    val errs = entries.count { it.level == LogEntry.Level.ERROR }
+                    val oks = entries.count { it.level == LogEntry.Level.OK }
+                    val last = entries.maxOfOrNull { it.id } ?: 0L
+                    val lastTime = entries.maxByOrNull { it.id }?.time ?: ""
+                    val targetCnt = entries.count { it.source == LogSource.TARGET }
+                    val scriptCnt = entries.count { it.source == LogSource.SCRIPT }
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { selectedPkg = pkg },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (errs > 0) Color(0xFF3A2020) else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text(pkg, fontSize = 16.sp, color = if (errs > 0) Color(0xFFFF8A8A) else MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "日志 ${entries.size} 条 · 目标 $targetCnt · 脚本 $scriptCnt · 成功 $oks · 错误 $errs",
+                                fontSize = 12.sp
+                            )
+                            Text("最近: $lastTime", fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        }
+                    }
+                }
             }
         }
-        Spacer(Modifier.height(4.dp))
-        // 按钮独占一行，避免被日志列表挤掉
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = onCopy, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("复制", fontSize = 13.sp) }
-            OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("导出", fontSize = 13.sp) }
-            OutlinedButton(onClick = onDiagnose, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("诊断", fontSize = 13.sp) }
-            OutlinedButton(onClick = onClear, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("清空", fontSize = 13.sp) }
-        }
-        Spacer(Modifier.height(8.dp))
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(shown.reversed()) { log ->
-                val color = when (log.level) {
-                    LogEntry.Level.ERROR -> Color(0xFFFF6B6B)
-                    LogEntry.Level.OK -> Color(0xFF69DB7C)
-                    LogEntry.Level.WARN -> Color(0xFFFFD43B)
-                    else -> MaterialTheme.colorScheme.onSurface
+    } else {
+        // ===== 第二级：该软件的详细日志 =====
+        val allForPkg = logs.filter { it.packageName == selectedPkg }
+        val shown = if (sourceFilter == null) allForPkg else allForPkg.filter { it.source == sourceFilter }
+        Column(Modifier.fillMaxSize().padding(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { selectedPkg = null; sourceFilter = null },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) { Text("← 返回", fontSize = 13.sp) }
+                Text("$selectedPkg (${shown.size}/${allForPkg.size})", fontSize = 15.sp,
+                    modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilterChip(selected = sourceFilter == null, onClick = { sourceFilter = null },
+                    label = { Text("全部", fontSize = 12.sp) })
+                for (s in LogSource.values()) {
+                    FilterChip(selected = sourceFilter == s, onClick = { sourceFilter = s },
+                        label = { Text(s.name.lowercase().replaceFirstChar { it.uppercase() }, fontSize = 12.sp) })
                 }
-                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                    Text(
-                        "[${log.time}] [${log.sourceTag}][${log.level}] ${log.scriptName} → ${log.packageName}",
-                        fontSize = 11.sp, color = color
-                    )
-                    Text(log.message, fontSize = 12.sp, color = color)
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = {
+                    val text = shown.joinToString("\n") { it.toExportLine() }
+                    val cb = ctx.getSystemService(ClipboardManager::class.java)
+                    cb.setPrimaryClip(ClipData.newPlainText("HookTools日志", text))
+                    Toast.makeText(ctx, "已复制 ${shown.size} 条", Toast.LENGTH_LONG).show()
+                }, modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("复制", fontSize = 13.sp) }
+                OutlinedButton(onClick = {
+                    val text = shown.joinToString("\n") { it.toExportLine() }
+                    scope.launch {
+                        val r = exportLogs(ctx, text)
+                        Toast.makeText(ctx, r, Toast.LENGTH_LONG).show()
+                    }
+                }, modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("导出", fontSize = 13.sp) }
+            }
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(shown.reversed()) { log ->
+                    val color = when (log.level) {
+                        LogEntry.Level.ERROR -> Color(0xFFFF6B6B)
+                        LogEntry.Level.OK -> Color(0xFF69DB7C)
+                        LogEntry.Level.WARN -> Color(0xFFFFD43B)
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                    Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                        Text(
+                            "[${log.time}] [${log.sourceTag}][${log.level}] ${log.scriptName}",
+                            fontSize = 11.sp, color = color
+                        )
+                        Text(log.message, fontSize = 12.sp, color = color)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
             }
         }
     }
