@@ -109,8 +109,6 @@ fun HookToolsApp(
     var logs by remember { mutableStateOf(listOf<LogEntry>()) }
     var engineReady by remember { mutableStateOf(engine.isEngineReady()) }
     var selectedTab by remember { mutableIntStateOf(0) }
-    var showImportDialog by remember { mutableStateOf(false) }
-    var clipboardInput by remember { mutableStateOf("") }
 
     // 收集日志
     LaunchedEffect(Unit) {
@@ -123,34 +121,15 @@ fun HookToolsApp(
     var editingScript by remember { mutableStateOf<HookScript?>(null) }
     var showEditor by remember { mutableStateOf(false) }
 
-    // 接收文件导入结果：创建脚本并打开编辑器
-    LaunchedEffect(Unit) {
-        onImportCallback { name, code ->
-            val cleanName = name.substringAfterLast('/').removeSuffix(".js").ifBlank { "导入脚本" }
-            val s = ScriptRepository.builtinTemplates().first().copy(
-                name = cleanName,
-                code = code,
-                packageTargets = mutableListOf(),
-                builtin = false
-            )
-            scripts = repo.add(s, scripts)
-            editingScript = s
-            showEditor = true
-            Toast.makeText(ctx, "已导入脚本: $cleanName (${code.lines().size} 行)", Toast.LENGTH_LONG).show()
-        }
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("HookTools") },
                 actions = {
-                    IconButton(onClick = { showImportDialog = true }) {
-                        Icon(Icons.Default.FileDownload, "导入脚本")
-                    }
                     IconButton(onClick = {
                         scripts = repo.add(ScriptRepository.builtinTemplates().first().copy(
-                            name = "新脚本", code = "// 在此编写 Frida 脚本\n", builtin = false
+                            name = "新脚本", code = "// 在此编写 Frida 脚本\n",
+                            packageTargets = mutableListOf(), builtin = false
                         ), scripts)
                     }) { Icon(Icons.Default.Add, "添加") }
                 }
@@ -185,6 +164,7 @@ fun HookToolsApp(
             }
         }
     ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
         when (selectedTab) {
             0 -> ScriptsTab(
                 scripts = scripts,
@@ -218,39 +198,16 @@ fun HookToolsApp(
             2 -> ProbeScreen(appManager, probeEngine, scope)
             3 -> EngineTab(engineReady, { engineReady = it }, engine, ctx, scope)
         }
-    }
-
-    if (showImportDialog) {
-        ImportScriptDialog(
-            clipboardText = clipboardInput,
-            onClipboardChange = { clipboardInput = it },
-            onPickFile = {
-                showImportDialog = false
-                onPickFile()
-            },
-            onImportClipboard = {
-                val code = clipboardInput
-                val s = ScriptRepository.builtinTemplates().first().copy(
-                    name = "粘贴导入_${java.text.SimpleDateFormat("HHmmss").format(java.util.Date())}",
-                    code = code,
-                    packageTargets = mutableListOf(),
-                    builtin = false
-                )
-                scripts = repo.add(s, scripts)
-                editingScript = s
-                showEditor = true
-                showImportDialog = false
-                clipboardInput = ""
-                Toast.makeText(ctx, "已从剪贴板导入 (${code.lines().size} 行)", Toast.LENGTH_LONG).show()
-            },
-            onDismiss = { showImportDialog = false }
-        )
+        }
     }
 
     if (showEditor && editingScript != null) {
         ScriptEditorDialog(
             script = editingScript!!,
             apps = appManager.listInstalledApps(),
+            onPickImportFile = onPickFile,
+            onImportCallback = onImportCallback,
+            ctx = ctx,
             onSave = { updated ->
                 val idx = scripts.indexOfFirst { it.id == updated.id }
                 if (idx >= 0) {
@@ -344,6 +301,9 @@ fun ScriptsTab(
 fun ScriptEditorDialog(
     script: HookScript,
     apps: List<TargetApp>,
+    onPickImportFile: () -> Unit,
+    onImportCallback: ((String, String) -> Unit) -> Unit,
+    ctx: android.content.Context,
     onSave: (HookScript) -> Unit,
     onDelete: (String) -> Unit,
     onDismiss: () -> Unit
@@ -353,6 +313,16 @@ fun ScriptEditorDialog(
     var targets by remember { mutableStateOf(script.packageTargets.toMutableList()) }
     var mode by remember { mutableStateOf(script.mode) }
     var search by remember { mutableStateOf("") }
+    var showPasteDialog by remember { mutableStateOf(false) }
+    var pasteText by remember { mutableStateOf("") }
+
+    // 接收文件选择器读到的代码，直接填入代码框
+    LaunchedEffect(Unit) {
+        onImportCallback { _, importedCode ->
+            code = TextFieldValue(importedCode)
+            Toast.makeText(ctx, "已导入 ${importedCode.lines().size} 行代码", Toast.LENGTH_LONG).show()
+        }
+    }
 
     val filteredApps = apps.filter {
         it.label.contains(search, true) || it.packageName.contains(search, true)
@@ -424,8 +394,18 @@ fun ScriptEditorDialog(
                 }
                 Spacer(Modifier.height(8.dp))
 
-                // 代码编辑
-                Text("脚本代码", fontSize = 14.sp)
+                // 代码编辑 + 导入按钮
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("脚本代码", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onPickImportFile) {
+                        Icon(Icons.Default.FolderOpen, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp)); Text("导入文件", fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { showPasteDialog = true }) {
+                        Icon(Icons.Default.ContentPaste, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp)); Text("粘贴", fontSize = 12.sp)
+                    }
+                }
                 OutlinedTextField(
                     value = code, onValueChange = { code = it },
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -451,6 +431,34 @@ fun ScriptEditorDialog(
             }
         }
     }
+
+    if (showPasteDialog) {
+        Dialog(onDismissRequest = { showPasteDialog = false }) {
+            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("粘贴脚本代码", fontSize = 18.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = pasteText, onValueChange = { pasteText = it },
+                        label = { Text("Frida JavaScript") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 280.dp),
+                        maxLines = 20
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { showPasteDialog = false }, Modifier.weight(1f)) { Text("取消") }
+                        Button(onClick = {
+                            code = TextFieldValue(pasteText)
+                            showPasteDialog = false
+                            pasteText = ""
+                            Toast.makeText(ctx, "已填入 ${code.text.lines().size} 行代码", Toast.LENGTH_LONG).show()
+                        }, Modifier.weight(1f), enabled = pasteText.isNotBlank()) { Text("填入代码框") }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -466,22 +474,14 @@ fun LogsTab(
         Spacer(Modifier.height(6.dp))
         // 按钮独占一行，避免被日志列表挤掉
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button(onClick = onCopy, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.ContentCopy, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp)); Text("复制", fontSize = 12.sp)
-            }
-            Button(onClick = onExport, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Save, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp)); Text("导出", fontSize = 12.sp)
-            }
-            Button(onClick = onDiagnose, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.HealthAndSafety, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp)); Text("诊断", fontSize = 12.sp)
-            }
-            Button(onClick = onClear, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Delete, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp)); Text("清空", fontSize = 12.sp)
-            }
+            OutlinedButton(onClick = onCopy, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("复制", fontSize = 13.sp) }
+            OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("导出", fontSize = 13.sp) }
+            OutlinedButton(onClick = onDiagnose, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("诊断", fontSize = 13.sp) }
+            OutlinedButton(onClick = onClear, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)) { Text("清空", fontSize = 13.sp) }
         }
         Spacer(Modifier.height(8.dp))
         LazyColumn(Modifier.fillMaxSize()) {
@@ -572,43 +572,5 @@ fun EngineTab(
             "4. 成功/失败详情到【日志】页查看",
             fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-    }
-}
-
-@Composable
-fun ImportScriptDialog(
-    clipboardText: String,
-    onClipboardChange: (String) -> Unit,
-    onPickFile: () -> Unit,
-    onImportClipboard: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(20.dp)) {
-                Text("导入脚本", fontSize = 20.sp)
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = onPickFile, Modifier.fillMaxWidth()) {
-                    Icon(Icons.Default.FolderOpen, null)
-                    Spacer(Modifier.width(8.dp)); Text("从文件导入 (.js / .txt)")
-                }
-                Spacer(Modifier.height(12.dp))
-                Text("或从剪贴板粘贴：", fontSize = 14.sp)
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = clipboardText, onValueChange = onClipboardChange,
-                    label = { Text("粘贴 Frida JavaScript 代码") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp),
-                    maxLines = 20
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = onDismiss, Modifier.weight(1f)) { Text("取消") }
-                    Button(onClick = onImportClipboard, Modifier.weight(1f),
-                        enabled = clipboardText.isNotBlank()) { Text("导入粘贴内容") }
-                }
-            }
-        }
     }
 }
