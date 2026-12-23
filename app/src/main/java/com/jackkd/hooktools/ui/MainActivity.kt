@@ -469,9 +469,24 @@ fun LogsTab(
     onCopy: () -> Unit,
     onDiagnose: () -> Unit
 ) {
+    var filter by remember { mutableStateOf(com.jackkd.hooktools.model.LogSource.SOFTWARE) }
+    var showAll by remember { mutableStateOf(true) }
+    val shown = if (showAll) logs else logs.filter { it.source == filter }
     Column(Modifier.fillMaxSize().padding(8.dp)) {
-        Text("注入日志 (${logs.size})", fontSize = 18.sp)
-        Spacer(Modifier.height(6.dp))
+        Text("注入日志 (${shown.size}/${logs.size})", fontSize = 18.sp)
+        Spacer(Modifier.height(4.dp))
+        // 来源筛选：全部 / 软件 / 脚本 / 目标
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FilterChip(selected = showAll, onClick = { showAll = true }, label = { Text("全部", fontSize = 12.sp) })
+            for (s in com.jackkd.hooktools.model.LogSource.values()) {
+                FilterChip(
+                    selected = !showAll && filter == s,
+                    onClick = { showAll = false; filter = s },
+                    label = { Text(s.name.lowercase().replaceFirstChar { it.uppercase() }, fontSize = 12.sp) }
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
         // 按钮独占一行，避免被日志列表挤掉
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedButton(onClick = onCopy, modifier = Modifier.weight(1f),
@@ -485,7 +500,7 @@ fun LogsTab(
         }
         Spacer(Modifier.height(8.dp))
         LazyColumn(Modifier.fillMaxSize()) {
-            items(logs.reversed()) { log ->
+            items(shown.reversed()) { log ->
                 val color = when (log.level) {
                     LogEntry.Level.ERROR -> Color(0xFFFF6B6B)
                     LogEntry.Level.OK -> Color(0xFF69DB7C)
@@ -494,7 +509,7 @@ fun LogsTab(
                 }
                 Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                     Text(
-                        "[${log.time}] [${log.level}] ${log.scriptName} → ${log.packageName}",
+                        "[${log.time}] [${log.sourceTag}][${log.level}] ${log.scriptName} → ${log.packageName}",
                         fontSize = 11.sp, color = color
                     )
                     Text(log.message, fontSize = 12.sp, color = color)
