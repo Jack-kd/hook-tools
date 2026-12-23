@@ -5,7 +5,10 @@ import com.jackkd.hooktools.model.HookScript
 import com.jackkd.hooktools.model.InjectMode
 import com.jackkd.hooktools.model.LogEntry
 import com.jackkd.hooktools.model.LogSource
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withContext
