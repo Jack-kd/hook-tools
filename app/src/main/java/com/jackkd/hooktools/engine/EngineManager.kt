@@ -42,8 +42,12 @@ class EngineManager(private val ctx: Context) {
     )
 
     fun engineVersion(): String = runCatching {
+        if (!engineFile.exists() || !engineFile.canExecute()) return "?"
         val p = Runtime.getRuntime().exec(arrayOf(engineFile.absolutePath, "--version"))
-        p.inputStream.bufferedReader().readText().trim().lines().lastOrNull() ?: "?"
+        val out = p.inputStream.bufferedReader().use { it.readText() }
+        p.errorStream.bufferedReader().use { it.readText() }
+        if (!p.waitFor(5, TimeUnit.SECONDS)) p.destroyForcibly() else p.destroy()
+        out.trim().lines().lastOrNull() ?: "?"
     }.getOrDefault("?")
 
     data class Result(val ok: Boolean, val message: String, val detail: List<String> = emptyList())
@@ -69,8 +73,11 @@ class EngineManager(private val ctx: Context) {
                 if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
             } ?: ""
             val tmp = File(ctx.filesDir, "engine_download.tmp")
+            if (tmp.exists()) tmp.delete()
+            val out0 = File(ctx.filesDir, "engine_unpacked.tmp")
+            if (out0.exists()) out0.delete()
             ctx.contentResolver.openInputStream(uri)?.use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
+                tmp.outputStream().use { output -> input.copyTo(output, 65536) }
             } ?: return@withContext Result(false, "无法读取选择的文件")
             onProgress("已读取 ${tmp.length() / 1024 / 1024}MB，正在处理...")
 
@@ -78,8 +85,8 @@ class EngineManager(private val ctx: Context) {
             val bin = if (isXz) {
                 onProgress("检测到 XZ 压缩，正在解压...")
                 val out = File(ctx.filesDir, "engine_unpacked.tmp")
-                XZInputStream(tmp.inputStream()).use { xz ->
-                    out.outputStream().use { o -> xz.copyTo(o) }
+                XZInputStream(tmp.inputStream().buffered(65536)).use { xz ->
+                    out.outputStream().use { o -> xz.copyTo(o, 65536) }
                 }
                 tmp.delete()
                 out
@@ -91,11 +98,15 @@ class EngineManager(private val ctx: Context) {
             }
             notes.add("引擎大小: ${bin.length()} bytes")
             notes.add(patchTcgetattr(bin))
-            bin.renameTo(engineFile)
+            if (engineFile.exists()) engineFile.delete()
+            if (!bin.renameTo(engineFile)) {
+                bin.copyTo(engineFile, overwrite = true)
+                bin.delete()
+            }
             engineFile.setExecutable(true)
             notes.add("版本: ${engineVersion()}")
             Result(true, "引擎导入成功 (${engineVersion()})", notes)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result(false, "导入失败: ${e.javaClass.simpleName}: ${e.message}", notes)
         }
     }
@@ -167,6 +178,9 @@ class EngineManager(private val ctx: Context) {
         prog("最快线路: ${label(ranked.first().first)} (${String.format("%.0f KB/s", ranked.first().second)})", "downloading", lineResults.toMap().values.toList())
 
         val xzTmp = File(ctx.filesDir, "engine_download.xz")
+        if (xzTmp.exists()) xzTmp.delete()
+        val binTmp = File(ctx.filesDir, "engine_unpacked.tmp")
+        if (binTmp.exists()) binTmp.delete()
         var downloaded = false
         for ((idx, _) in ranked) {
             if (idx < 0) continue
@@ -219,16 +233,20 @@ class EngineManager(private val ctx: Context) {
         try {
             prog("下载完成，正在解压并自动 patch...", "extracting", lineResults.toMap().values.toList(), pct = 100)
             val bin = File(ctx.filesDir, "engine_unpacked.tmp")
-            XZInputStream(xzTmp.inputStream()).use { xz ->
-                bin.outputStream().use { o -> xz.copyTo(o) }
+            XZInputStream(xzTmp.inputStream().buffered(65536)).use { xz ->
+                bin.outputStream().use { o -> xz.copyTo(o, 65536) }
             }
             xzTmp.delete()
             notes.add("patch: ${patchTcgetattr(bin)}")
-            bin.renameTo(engineFile)
+            if (engineFile.exists()) engineFile.delete()
+            if (!bin.renameTo(engineFile)) {
+                bin.copyTo(engineFile, overwrite = true)
+                bin.delete()
+            }
             engineFile.setExecutable(true)
             notes.add("版本: ${engineVersion()}")
             Result(true, "云端下载并就绪 (${engineVersion()})", notes)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result(false, "解压失败: ${e.message}", notes)
         }
     }
@@ -240,46 +258,66 @@ class EngineManager(private val ctx: Context) {
         RandomAccessFile(f, "r").use { (it.readInt().toLong() and 0xffffffffL) == 0xFD377A58L }
     } catch (e: Exception) { false }
 
-    /** 通用二进制 patch：定位 cmp w0,#0x19; b.ne 改为 cmp x0,x0 */
+    /** 通用二进制 patch：流式扫描 .text 附近，定位 cmp w0,#0x19; b.ne 改为 cmp x0,x0 */
     private fun patchTcgetattr(bin: File): String {
-        val bytes = bin.readBytes()
-        val textOff = getTextFileOffset(bytes) ?: 0x400000
-        for (i in textOff until bytes.size - 8 step 4) {
-            if (bytes[i] == 0x71.toByte() && bytes[i + 1] == 0x00.toByte() &&
-                bytes[i + 2] == 0x64.toByte() && bytes[i + 3] == 0x1f.toByte() &&
-                (bytes[i + 6].toInt() and 0xFE) == 0 && bytes[i + 7] == 0x54.toByte()
-            ) {
-                bytes[i] = 0xeb.toByte(); bytes[i + 1] = 0x00.toByte()
-                bytes[i + 2] = 0x00.toByte(); bytes[i + 3] = 0x1f.toByte()
-                bin.writeBytes(bytes)
-                return String.format("tcgetattr patch @0x%x", i)
+        val textOff = getTextFileOffset(bin) ?: 0x400000
+        val win = ByteArray(65536 + 8)
+        RandomAccessFile(bin, "rw").use { f ->
+            var pos = textOff.toLong()
+            val limit = minOf(f.length(), pos + 0x800000L) // 只查 .text 前 8MB，覆盖已知全部版本
+            while (pos < limit - 8) {
+                val toRead = minOf((win.size - 8).toLong(), limit - pos).toInt()
+                f.seek(pos)
+                var got = 0
+                while (got < toRead) {
+                    val n = f.read(win, got, toRead - got)
+                    if (n <= 0) break
+                    got += n
+                }
+                for (i in 0 until got - 8 step 4) {
+                    if (win[i] == 0x71.toByte() && win[i+1] == 0x00.toByte() &&
+                        win[i+2] == 0x64.toByte() && win[i+3] == 0x1f.toByte() &&
+                        (win[i+6].toInt() and 0xFE) == 0 && win[i+7] == 0x54.toByte()
+                    ) {
+                        f.seek(pos + i)
+                        f.write(byteArrayOf(0xeb.toByte(), 0x00, 0x00, 0x1f.toByte()))
+                        return String.format("tcgetattr patch @0x%x", pos + i)
+                    }
+                }
+                pos += (got - 8).coerceAtLeast(4)
             }
         }
         return "未找到 tcgetattr 检查点（可能已 patch 或版本特殊）"
     }
 
-    private fun getTextFileOffset(b: ByteArray): Int? = try {
-        if (b.size < 64 || b[0] != 0x7f.toByte() || b[1] != 'E'.code.toByte()) null
-        else {
-            val eShentOff = le64(b, 40).toInt()
-            val eShentSize = le16(b, 58)
-            val eShnum = le16(b, 60)
-            val eShstrndx = le16(b, 62)
-            if (eShentOff <= 0 || eShentSize < 64 || eShnum <= 0) null
-            else {
-                val strOff = eShentOff + eShstrndx * eShentSize
-                val strTabOff = le64(b, strOff + 24).toInt()
-                var found: Int? = null
-                for (i in 0 until eShnum) {
-                    val sh = eShentOff + i * eShentSize
-                    val nameIdx = le32(b, sh)
-                    var end = strTabOff + nameIdx
-                    while (end < b.size && b[end] != 0.toByte()) end++
-                    val name = String(b, strTabOff + nameIdx, end - (strTabOff + nameIdx), Charsets.US_ASCII)
-                    if (name == ".text") { found = le64(b, sh + 24).toInt(); break }
-                }
-                found
+    /** 从文件头读取 ELF64 .text 的 file offset，只读必要字节 */
+    private fun getTextFileOffset(bin: File): Int? = try {
+        RandomAccessFile(bin, "r").use { f ->
+            val hdr = ByteArray(64); f.seek(0); f.readFully(hdr)
+            if (hdr[0] != 0x7f.toByte() || hdr[1] != 'E'.code.toByte()) return null
+            val eShentOff = le64(hdr, 40)
+            val eShentSize = le16(hdr, 58)
+            val eShnum = le16(hdr, 60)
+            val eShstrndx = le16(hdr, 62)
+            if (eShentOff <= 0 || eShentSize < 64 || eShnum <= 0) return null
+            val sh = ByteArray(eShentSize)
+            f.seek(eShentOff + eShstrndx.toLong() * eShentSize)
+            f.readFully(sh)
+            val strTabOff = le64(sh, 24)
+            var found: Int? = null
+            for (i in 0 until eShnum) {
+                f.seek(eShentOff + i.toLong() * eShentSize)
+                f.readFully(sh)
+                val nameIdx = le32(sh, 0)
+                f.seek(strTabOff + nameIdx)
+                val nb = ByteArray(32)
+                val n = f.read(nb)
+                if (n <= 0) continue
+                val end = nb.indexOf(0.toByte()).let { if (it < 0) n else it }
+                val name = String(nb, 0, end, Charsets.US_ASCII)
+                if (name == ".text") { found = le64(sh, 24).toInt(); break }
             }
+            found
         }
     } catch (e: Exception) { null }
 
