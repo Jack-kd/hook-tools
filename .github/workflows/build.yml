@@ -5,6 +5,10 @@ on:
     branches:
       - main
 
+concurrency:
+  group: hooktools-build
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,31 +24,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Download frida-inject
-        run: |
-          mkdir -p app/src/main/assets
-          FRIDA_VER=17.23.1
-          curl -sL -o /tmp/fi-arm64.xz "https://github.com/frida/frida/releases/download/${FRIDA_VER}/frida-inject-${FRIDA_VER}-android-arm64.xz"
-          xz -dk /tmp/fi-arm64.xz
-          mv /tmp/fi-arm64 app/src/main/assets/frida-inject
-          chmod +x app/src/main/assets/frida-inject
-
-      - name: Patch frida-inject (tolerate tcgetattr EINVAL on bionic)
-        run: |
-          python3 - <<'PY'
-          p = "app/src/main/assets/frida-inject"
-          d = bytearray(open(p, "rb").read())
-          # save_terminal_config: cmp w0,#0x19 (errno==ENOTTY) at file off 0x7ea14c (frida 17.23.1 arm64)
-          # -> cmp x0,x0 (always equal) so b.ne never throws on EINVAL(22)
-          off = 0x7ea14c
-          old = bytes(d[off:off+4])
-          print("bytes before:", old.hex())
-          assert old == bytes.fromhex("1f640071"), "unexpected bytes, frida version changed?"
-          d[off:off+4] = bytes.fromhex("1f0000eb")
-          open(p, "wb").write(d)
-          print("patched tcgetattr check -> always tolerate")
-          PY
-          ls -lh app/src/main/assets/
+      # 引擎不再内置，由 App 内「引擎管理」选择本地导入或云端镜像加速下载
 
       - name: Setup signing keystore
         env:
@@ -52,6 +32,15 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hooktools.jks"
           ls -lh "$RUNNER_TEMP/hooktools.jks"
+
+      - name: Read version
+        id: ver
+        run: |
+          VC=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -1)
+          VN=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+          echo "code=$VC" >> "$GITHUB_OUTPUT"
+          echo "name=$VN" >> "$GITHUB_OUTPUT"
+          echo "Version: $VN (code $VC)"
 
       - name: Build Release APK
         env:
@@ -69,12 +58,22 @@ jobs:
           name: hooktools-release-apk
           path: app/build/outputs/apk/release/*.apk
 
+      - name: Rename APK with version
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk \
+             "app/build/outputs/apk/release/HookTools-v${{ steps.ver.outputs.name }}.apk"
+
       - name: Publish to Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: HookTools Latest
-          body: "自动编译产物。固定下载: https://github.com/Jack-kd/hook-tools/releases/latest/download/app-release.apk"
-          files: app/build/outputs/apk/release/*.apk
+          name: HookTools v${{ steps.ver.outputs.name }} (build ${{ steps.ver.outputs.code }})
+          body: |
+            HookTools v${{ steps.ver.outputs.name }} (versionCode ${{ steps.ver.outputs.code }})
+            固定下载: https://github.com/Jack-kd/hook-tools/releases/latest/download/app-release.apk
+            版本文件: HookTools-v${{ steps.ver.outputs.name }}.apk
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/HookTools-v${{ steps.ver.outputs.name }}.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

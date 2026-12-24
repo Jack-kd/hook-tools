@@ -42,8 +42,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var engine: FridaEngine
     private lateinit var appManager: AppManager
     private lateinit var probeEngine: ProbeEngine
+    private lateinit var engineManager: com.jackkd.hooktools.engine.EngineManager
     private val appScope = CoroutineScope(Dispatchers.Main)
     private var onScriptImported: ((String, String) -> Unit)? = null
+    private var onEngineFilePicked: ((android.net.Uri) -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +53,7 @@ class MainActivity : ComponentActivity() {
         engine = FridaEngine(this)
         appManager = AppManager(this)
         probeEngine = ProbeEngine(this)
+        engineManager = com.jackkd.hooktools.engine.EngineManager(this)
 
         // 通知权限
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -64,9 +67,12 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 HookToolsApp(
                     repo = repo, engine = engine, probeEngine = probeEngine,
+                    engineManager = engineManager,
                     appManager = appManager, scope = appScope,
                     onPickFile = { importFileLauncher.launch(arrayOf("*/*")) },
-                    onImportCallback = { cb -> onScriptImported = cb }
+                    onImportCallback = { cb -> onScriptImported = cb },
+                    onPickEngineFile = { pickEngineLauncher.launch(arrayOf("*/*")) },
+                    onEngineFileCallback = { cb -> onEngineFilePicked = cb }
                 )
             }
         }
@@ -75,6 +81,10 @@ class MainActivity : ComponentActivity() {
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* ignore */ }
+
+    private val pickEngineLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) onEngineFilePicked?.invoke(uri) }
 
     private val importFileLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -99,15 +109,18 @@ fun HookToolsApp(
     repo: ScriptRepository,
     engine: FridaEngine,
     probeEngine: ProbeEngine,
+    engineManager: com.jackkd.hooktools.engine.EngineManager,
     appManager: AppManager,
     scope: CoroutineScope,
     onPickFile: () -> Unit,
-    onImportCallback: ((String, String) -> Unit) -> Unit
+    onImportCallback: ((String, String) -> Unit) -> Unit,
+    onPickEngineFile: () -> Unit,
+    onEngineFileCallback: ((android.net.Uri) -> Unit) -> Unit
 ) {
     val ctx = LocalContext.current
     var scripts by remember { mutableStateOf<List<HookScript>>(repo.load()) }
     var logs by remember { mutableStateOf(listOf<LogEntry>()) }
-    var engineReady by remember { mutableStateOf(engine.isEngineReady()) }
+    var engineReady by remember { mutableStateOf(engineManager.isReady()) }
     var selectedTab by remember { mutableIntStateOf(0) }
 
     // 收集日志
@@ -202,7 +215,10 @@ fun HookToolsApp(
                 scope = scope
             )
             2 -> ProbeScreen(appManager, probeEngine, scope)
-            3 -> EngineTab(engineReady, { engineReady = it }, engine, ctx, scope)
+            3 -> EngineTab(engineManager, engine, ctx, scope,
+                onPickEngineFile = onPickEngineFile,
+                onEngineFileCallback = onEngineFileCallback,
+                onReadyChange = { engineReady = it })
         }
         }
     }
@@ -712,59 +728,166 @@ private suspend fun exportLogs(ctx: android.content.Context, text: String): Stri
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EngineTab(
-    engineReady: Boolean,
-    onReadyChange: (Boolean) -> Unit,
+    engineManager: com.jackkd.hooktools.engine.EngineManager,
     engine: FridaEngine,
     ctx: android.content.Context,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    onPickEngineFile: () -> Unit,
+    onEngineFileCallback: ((android.net.Uri) -> Unit) -> Unit,
+    onReadyChange: (Boolean) -> Unit
 ) {
-    var status by remember { mutableStateOf(if (engineReady) "引擎就绪" else "引擎未启动") }
+    var ready by remember { mutableStateOf(engineManager.isReady()) }
+    var version by remember { mutableStateOf(if (ready) engineManager.engineVersion() else "未安装") }
     var rootStatus by remember { mutableStateOf("未检测") }
+    var verInput by remember { mutableStateOf("17.23.1") }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(com.jackkd.hooktools.engine.EngineManager.Progress()) }
+    var notes by remember { mutableStateOf(listOf<String>()) }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    LaunchedEffect(Unit) {
+        onEngineFileCallback { uri ->
+            busy = true
+            notes = emptyList()
+            progress = com.jackkd.hooktools.engine.EngineManager.Progress(text = "正在读取引擎文件...")
+            val r = engineManager.importFromFile(uri) { t ->
+                progress = progress.copy(text = t)
+            }
+            busy = false
+            notes = r.detail
+            ready = engineManager.isReady()
+            version = if (ready) engineManager.engineVersion() else "未安装"
+            onReadyChange(ready)
+            Toast.makeText(ctx, r.message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("引擎管理", fontSize = 22.sp)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
 
+        // 当前状态卡
         Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Text("状态: $status", fontSize = 16.sp)
+            Column(Modifier.padding(14.dp)) {
+                Text("状态: ${if (ready) "已就绪 ✓" else "未安装引擎"}", fontSize = 16.sp,
+                    color = if (ready) Color(0xFF69DB7C) else Color(0xFFFFD43B))
                 Spacer(Modifier.height(4.dp))
+                Text("当前版本: $version", fontSize = 14.sp)
                 Text("Root: $rootStatus", fontSize = 14.sp)
-                Spacer(Modifier.height(4.dp))
-                Text("引擎路径: ${ctx.filesDir}/frida-inject", fontSize = 12.sp,
+                Text("引擎路径: ${ctx.filesDir}/frida-inject", fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Spacer(Modifier.height(16.dp))
-
-        Button(onClick = {
-            scope.launch {
-                val r = engine.prepareEngine()
-                status = r.getOrElse { "释放失败: ${it.message}" }
-                onReadyChange(r.isSuccess)
-                Toast.makeText(ctx, status, Toast.LENGTH_SHORT).show()
-            }
-        }, Modifier.fillMaxWidth()) {
-            Text("启动引擎 (释放 frida-inject)")
-        }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(12.dp))
 
         Button(onClick = {
             rootStatus = if (engine.hasRoot()) "已授权 ✓" else "未授权 ✗ (请在 Magisk 授权)"
-        }, Modifier.fillMaxWidth()) {
-            Text("检测 Root 权限")
+        }, Modifier.fillMaxWidth()) { Text("检测 Root 权限") }
+        Spacer(Modifier.height(16.dp))
+
+        // ===== 来源 1：导入本地引擎 =====
+        Text("方式一：导入本地引擎", fontSize = 16.sp)
+        Text("支持 frida-inject 二进制或 .xz 压缩包，自动解压并 patch", fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(onClick = onPickEngineFile, Modifier.fillMaxWidth(), enabled = !busy) {
+            Icon(Icons.Default.FolderOpen, null)
+            Spacer(Modifier.width(8.dp)); Text("选择引擎文件导入")
         }
         Spacer(Modifier.height(16.dp))
 
-        Text("使用说明", fontSize = 16.sp)
+        // ===== 来源 2：云端镜像加速下载 =====
+        Text("方式二：云端下载（镜像测速选路）", fontSize = 16.sp)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = verInput, onValueChange = { verInput = it },
+            label = { Text("Frida 版本 (如 17.23.1 / 16.1.0 / 15.2.2)") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = {
+            busy = true
+            notes = emptyList()
+            progress = com.jackkd.hooktools.engine.EngineManager.Progress(text = "启动镜像测速...", phase = "probing")
+            scope.launch {
+                val r = engineManager.downloadFromCloud(verInput) { p -> progress = p }
+                busy = false
+                notes = r.detail
+                ready = engineManager.isReady()
+                version = if (ready) engineManager.engineVersion() else "未安装"
+                onReadyChange(ready)
+                Toast.makeText(ctx, r.message, Toast.LENGTH_LONG).show()
+            }
+        }, Modifier.fillMaxWidth(), enabled = !busy) {
+            Icon(Icons.Default.CloudDownload, null)
+            Spacer(Modifier.width(8.dp)); Text(if (busy) "下载中..." else "测速并下载引擎")
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // ===== 速度 / 进度 UI =====
+        if (busy || progress.text.isNotEmpty()) {
+            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(progress.text, fontSize = 13.sp)
+                    if (progress.phase == "probing" && progress.lines.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        val maxSpd = progress.lines.maxOfOrNull { it.kbPerSec.coerceAtLeast(0.0) } ?: 1.0
+                        progress.lines.sortedByDescending { it.kbPerSec }.forEach { ln ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(ln.label, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                                Text(if (ln.ok) String.format("%.0f KB/s", ln.kbPerSec) else "不可用",
+                                    fontSize = 11.sp,
+                                    color = if (ln.ok) Color(0xFF69DB7C) else Color(0xFFFF8A8A))
+                            }
+                            LinearProgressIndicator(
+                                progress = { (ln.kbPerSec.coerceAtLeast(0.0) / maxOf(maxSpd, 1.0)).toFloat() },
+                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                                color = if (ln.ok) Color(0xFF69DB7C) else Color(0xFFFF8A8A)
+                            )
+                        }
+                    }
+                    if (progress.phase == "downloading" || progress.phase == "extracting") {
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { progress.percent / 100f },
+                            modifier = Modifier.fillMaxWidth().height(8.dp)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("${progress.percent}%", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            if (progress.speedKBps > 0)
+                                Text(String.format("%.0f KB/s", progress.speedKBps), fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        // ===== 线路/诊断明细 =====
+        if (notes.isNotEmpty()) {
+            Text("线路与处理明细:", fontSize = 13.sp)
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                notes.forEach { Text("• $it", fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        Text("使用说明", fontSize = 15.sp)
         Text(
-            "1. 先点【启动引擎】释放 frida-inject\n" +
-            "2. 点【检测 Root】确认 Magisk 已授权本 App\n" +
-            "3. 到【脚本】页编辑脚本、绑定目标应用、点注入\n" +
-            "4. 成功/失败详情到【日志】页查看",
-            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            "1. 本 App 不内置引擎，先用上面任一方式安装 frida-inject
+" +
+            "2. 点【检测 Root】确认 Magisk 已授权本 App
+" +
+            "3. 到【脚本】页编辑脚本、绑定目标应用、点注入
+" +
+            "4. 云端下载自动并行测速 8 条线路选最快，下载后自动解压+patch tcgetattr",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

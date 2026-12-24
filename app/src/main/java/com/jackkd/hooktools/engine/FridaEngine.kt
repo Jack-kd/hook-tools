@@ -285,7 +285,7 @@ class FridaEngine(private val ctx: Context) {
                 val p = Runtime.getRuntime().exec(arrayOf(injectBin.absolutePath, "--version"))
                 p.inputStream.bufferedReader().readText().trim().takeLast(20)
             }.getOrDefault("?")
-            emit(script.name, packageName, LogEntry.Level.INFO, "引擎版本: $engineVer (期望 17.23.1)")
+            emit(script.name, packageName, LogEntry.Level.INFO, "引擎版本: $engineVer")
             emit(script.name, packageName, LogEntry.Level.INFO, "执行命令: $cmd")
             emit(script.name, packageName, LogEntry.Level.INFO, "引擎已patch: tcgetattr EINVAL 恒容忍")
             val selinuxBefore = runCatching {
