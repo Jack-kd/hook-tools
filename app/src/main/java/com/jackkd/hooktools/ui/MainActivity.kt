@@ -749,18 +749,20 @@ fun EngineTab(
 
     LaunchedEffect(Unit) {
         onEngineFileCallback { uri ->
-            busy = true
-            notes = emptyList()
-            progress = com.jackkd.hooktools.engine.EngineManager.Progress(text = "正在读取引擎文件...")
-            val r = engineManager.importFromFile(uri) { t ->
-                progress = progress.copy(text = t)
+            scope.launch {
+                busy = true
+                notes = emptyList()
+                progress = com.jackkd.hooktools.engine.EngineManager.Progress(text = "正在读取引擎文件...")
+                val r = engineManager.importFromFile(uri) { t ->
+                    progress = progress.copy(text = t)
+                }
+                busy = false
+                notes = r.detail
+                ready = engineManager.isReady()
+                version = if (ready) engineManager.engineVersion() else "未安装"
+                onReadyChange(ready)
+                Toast.makeText(ctx, r.message, Toast.LENGTH_LONG).show()
             }
-            busy = false
-            notes = r.detail
-            ready = engineManager.isReady()
-            version = if (ready) engineManager.engineVersion() else "未安装"
-            onReadyChange(ready)
-            Toast.makeText(ctx, r.message, Toast.LENGTH_LONG).show()
         }
     }
 
