@@ -247,7 +247,7 @@ class FridaEngine(private val ctx: Context) {
             if (!hasRoot()) throw IllegalStateException("未获取 root 权限，请在 Magisk 中授权本 App")
 
             // 合成脚本 = 探针头 + 用户脚本
-            val fullCode = probeHeader(packageName) + "\n" + script.code
+            val fullCode = probeHeader(packageName) + "\n" + script.effectiveCode()
             val scriptFile = File(scriptsDir, "${script.id}.js")
             scriptFile.writeText(fullCode)
 
@@ -285,7 +285,7 @@ class FridaEngine(private val ctx: Context) {
                 val p = Runtime.getRuntime().exec(arrayOf(injectBin.absolutePath, "--version"))
                 p.inputStream.bufferedReader().readText().trim().takeLast(20)
             }.getOrDefault("?")
-            emit(script.name, packageName, LogEntry.Level.INFO, "引擎版本: $engineVer (期望 15.2.2)")
+            emit(script.name, packageName, LogEntry.Level.INFO, "引擎版本: $engineVer (期望 17.23.1)")
             emit(script.name, packageName, LogEntry.Level.INFO, "执行命令: $cmd")
             emit(script.name, packageName, LogEntry.Level.INFO, "引擎已patch: tcgetattr EINVAL 恒容忍")
             val selinuxBefore = runCatching {
