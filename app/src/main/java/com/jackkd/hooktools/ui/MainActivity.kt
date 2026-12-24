@@ -69,9 +69,27 @@ class MainActivity : ComponentActivity() {
                     repo = repo, engine = engine, probeEngine = probeEngine,
                     engineManager = engineManager,
                     appManager = appManager, scope = appScope,
-                    onPickFile = { importFileLauncher.launch(arrayOf("*/*")) },
+                    onPickFile = {
+                        val pick = android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply {
+                            type = "*/*"
+                            addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                            putExtra(android.content.Intent.EXTRA_TITLE, "选择 Frida JS 脚本")
+                        }
+                        importFileLauncher.launch(
+                            android.content.Intent.createChooser(pick, "选择脚本文件")
+                        )
+                    },
                     onImportCallback = { cb -> onScriptImported = cb },
-                    onPickEngineFile = { pickEngineLauncher.launch(arrayOf("*/*")) },
+                    onPickEngineFile = {
+                        val pick = android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply {
+                            type = "*/*"
+                            addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                            putExtra(android.content.Intent.EXTRA_TITLE, "选择 frida-inject 引擎文件")
+                        }
+                        pickEngineLauncher.launch(
+                            android.content.Intent.createChooser(pick, "选择引擎文件 (可用任意文件管理器)")
+                        )
+                    },
                     onEngineFileCallback = { cb -> onEngineFilePicked = cb }
                 )
             }
@@ -82,14 +100,32 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* ignore */ }
 
+    // 用 ACTION_GET_CONTENT 而非 OPEN_DOCUMENT：让系统文件、MT管理器、ZArchiver 等
+    // 所有具备选文件能力的 App 都出现在选择列表中
     private val pickEngineLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri -> if (uri != null) onEngineFilePicked?.invoke(uri) }
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val uri = res.data?.data
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            onEngineFilePicked?.invoke(uri)
+        }
+    }
 
     private val importFileLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val uri = res.data?.data
         if (uri == null) return@registerForActivityResult
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
         try {
             val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
                 val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
