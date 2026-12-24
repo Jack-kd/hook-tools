@@ -170,6 +170,10 @@ fun HookToolsApp(
                 scripts = scripts,
                 onScriptsChange = { scripts = it },
                 onEdit = { s -> editingScript = s; showEditor = true },
+                onDelete = { id ->
+                    scripts = repo.delete(id, scripts)
+                    Toast.makeText(ctx, "已删除脚本", Toast.LENGTH_SHORT).show()
+                },
                 engine = engine,
                 appManager = appManager,
                 ctx = ctx,
@@ -234,6 +238,7 @@ fun ScriptsTab(
     scripts: List<HookScript>,
     onScriptsChange: (List<HookScript>) -> Unit,
     onEdit: (HookScript) -> Unit,
+    onDelete: (String) -> Unit,
     engine: FridaEngine,
     appManager: AppManager,
     ctx: android.content.Context,
@@ -263,11 +268,13 @@ fun ScriptsTab(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "模式: ${script.mode} | 目标: ${if (script.packageTargets.isEmpty()) "未绑定" else script.packageTargets.joinToString(", ")}",
+                        "模式: ${script.mode} | 目标: ${if (script.packageTargets.isEmpty()) "未绑定" else script.packageTargets.joinToString(", ")}" +
+                            if (script.useSnippets) " | 片段: ${script.snippets.count { it.enabled }}/${script.snippets.size}" else "",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = {
                             if (script.packageTargets.isEmpty()) {
                                 toastText.value = "请先编辑脚本，绑定目标应用"
@@ -284,6 +291,10 @@ fun ScriptsTab(
                         }, enabled = script.enabled) {
                             Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp)); Text("注入")
+                        }
+                        OutlinedButton(onClick = { onDelete(script.id) }) {
+                            Icon(Icons.Default.Delete, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp)); Text("删除")
                         }
                     }
                 }
@@ -318,11 +329,30 @@ fun ScriptEditorDialog(
     var showPasteDialog by remember { mutableStateOf(false) }
     var pasteText by remember { mutableStateOf("") }
 
-    // 接收文件选择器读到的代码，直接填入代码框
-    LaunchedEffect(Unit) {
-        onImportCallback { _, importedCode ->
+    // 脚本列表模式状态
+    var useList by remember { mutableStateOf(script.useSnippets) }
+    var snippets by remember { mutableStateOf(script.snippets.toMutableList()) }
+    var editingSnippetId by remember { mutableStateOf<String?>(null) }
+    var snippetCode by remember { mutableStateOf(TextFieldValue("")) }
+
+    fun addImportedSnippet(importedName: String, importedCode: String) {
+        if (importedCode.length > 4000 || useList) {
+            // 长脚本：加入片段列表，绝不塞进输入框
+            val sn = Snippet(name = importedName, code = importedCode, enabled = true)
+            snippets = (snippets + sn).toMutableList()
+            useList = true
+            editingSnippetId = null
+            Toast.makeText(ctx, "已加入片段列表: $importedName (${importedCode.lines().size} 行)，点击「编辑」查看代码", Toast.LENGTH_LONG).show()
+        } else {
             code = TextFieldValue(importedCode)
             Toast.makeText(ctx, "已导入 ${importedCode.lines().size} 行代码", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // 接收文件选择器读到的代码
+    LaunchedEffect(Unit) {
+        onImportCallback { importedName, importedCode ->
+            addImportedSnippet(importedName, importedCode)
         }
     }
 
@@ -396,9 +426,20 @@ fun ScriptEditorDialog(
                 }
                 Spacer(Modifier.height(8.dp))
 
-                // 代码编辑 + 导入按钮
+                // 代码模式切换 + 导入按钮
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("脚本代码", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    FilterChip(
+                        selected = !useList,
+                        onClick = { useList = false },
+                        label = { Text("单输入框", fontSize = 12.sp) }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    FilterChip(
+                        selected = useList,
+                        onClick = { useList = true },
+                        label = { Text("脚本列表 (${snippets.size})", fontSize = 12.sp) }
+                    )
+                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = onPickImportFile) {
                         Icon(Icons.Default.FolderOpen, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp)); Text("导入文件", fontSize = 12.sp)
@@ -408,12 +449,80 @@ fun ScriptEditorDialog(
                         Spacer(Modifier.width(4.dp)); Text("粘贴", fontSize = 12.sp)
                     }
                 }
-                OutlinedTextField(
-                    value = code, onValueChange = { code = it },
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    label = { Text("Frida JavaScript") },
-                    maxLines = 20
-                )
+                Spacer(Modifier.height(6.dp))
+
+                if (!useList) {
+                    // 单输入框模式（原有方式）
+                    OutlinedTextField(
+                        value = code, onValueChange = { code = it },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        label = { Text("Frida JavaScript") },
+                        maxLines = 20
+                    )
+                } else {
+                    // 脚本列表模式：片段开关 + 编辑按钮
+                    Text("已导入脚本片段（开关控制注入时是否启用）", fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                        if (snippets.isEmpty()) {
+                            Text("暂无片段，点上方「导入文件」或「粘贴」添加",
+                                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(8.dp))
+                        }
+                        snippets.forEach { sn ->
+                            Card(
+                                Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Switch(
+                                        checked = sn.enabled,
+                                        onCheckedChange = { v ->
+                                            snippets = snippets.map {
+                                                if (it.id == sn.id) it.copy(enabled = v) else it
+                                            }.toMutableList()
+                                        }
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(sn.name, fontSize = 13.sp, maxLines = 1)
+                                        Text("${sn.code.lines().size} 行 · ${sn.code.length} 字符",
+                                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    TextButton(onClick = {
+                                        editingSnippetId = sn.id
+                                        snippetCode = TextFieldValue(sn.code)
+                                    }) { Text("编辑", fontSize = 12.sp) }
+                                    IconButton(onClick = {
+                                        snippets = snippets.filter { it.id != sn.id }.toMutableList()
+                                        if (editingSnippetId == sn.id) editingSnippetId = null
+                                    }) { Icon(Icons.Default.Delete, "删除片段", Modifier.size(16.dp)) }
+                                }
+                            }
+                        }
+                        // 编辑某个片段的代码框（只显示当前片段，不加载全部）
+                        val cur = snippets.find { it.id == editingSnippetId }
+                        if (cur != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("编辑片段: ${cur.name}", fontSize = 13.sp)
+                            OutlinedTextField(
+                                value = snippetCode, onValueChange = { snippetCode = it },
+                                modifier = Modifier.fillMaxWidth().height(180.dp),
+                                label = { Text("片段代码") }, maxLines = 15
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { editingSnippetId = null }) { Text("收起") }
+                                Button(onClick = {
+                                    snippets = snippets.map {
+                                        if (it.id == cur.id) it.copy(code = snippetCode.text) else it
+                                    }.toMutableList()
+                                    editingSnippetId = null
+                                    Toast.makeText(ctx, "片段已更新", Toast.LENGTH_SHORT).show()
+                                }) { Text("应用到片段") }
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -424,8 +533,10 @@ fun ScriptEditorDialog(
                         TextButton(onClick = onDismiss) { Text("取消") }
                         Button(onClick = {
                             onSave(script.copy(
-                                name = name, code = code.text,
-                                packageTargets = targets, mode = mode
+                                name = name,
+                                code = if (useList) "" else code.text,
+                                packageTargets = targets, mode = mode,
+                                snippets = snippets, useSnippets = useList
                             ))
                         }) { Text("保存") }
                     }
@@ -451,11 +562,11 @@ fun ScriptEditorDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { showPasteDialog = false }, Modifier.weight(1f)) { Text("取消") }
                         Button(onClick = {
-                            code = TextFieldValue(pasteText)
+                            val txt = pasteText
                             showPasteDialog = false
                             pasteText = ""
-                            Toast.makeText(ctx, "已填入 ${code.text.lines().size} 行代码", Toast.LENGTH_LONG).show()
-                        }, Modifier.weight(1f), enabled = pasteText.isNotBlank()) { Text("填入代码框") }
+                            addImportedSnippet("粘贴片段_${java.text.SimpleDateFormat("HHmmss").format(java.util.Date())}", txt)
+                        }, Modifier.weight(1f), enabled = pasteText.isNotBlank()) { Text("导入") }
                     }
                 }
             }
