@@ -237,7 +237,7 @@ class EngineManager(private val ctx: Context) {
         if (idx == mirrors.lastIndex) "直连 GitHub" else mirrors[idx].trimEnd('/').removePrefix("https://")
 
     private fun isXzMagic(f: File): Boolean = try {
-        RandomAccessFile(f, "r").use { it.readInt() == 0xFD377A58 }
+        RandomAccessFile(f, "r").use { (it.readInt().toLong() and 0xffffffffL) == 0xFD377A58L }
     } catch (e: Exception) { false }
 
     /** 通用二进制 patch：定位 cmp w0,#0x19; b.ne 改为 cmp x0,x0 */
@@ -247,7 +247,7 @@ class EngineManager(private val ctx: Context) {
         for (i in textOff until bytes.size - 8 step 4) {
             if (bytes[i] == 0x71.toByte() && bytes[i + 1] == 0x00.toByte() &&
                 bytes[i + 2] == 0x64.toByte() && bytes[i + 3] == 0x1f.toByte() &&
-                (bytes[i + 6] and 0xFE) == 0 && bytes[i + 7] == 0x54.toByte()
+                (bytes[i + 6].toInt() and 0xFE) == 0 && bytes[i + 7] == 0x54.toByte()
             ) {
                 bytes[i] = 0xeb.toByte(); bytes[i + 1] = 0x00.toByte()
                 bytes[i + 2] = 0x00.toByte(); bytes[i + 3] = 0x1f.toByte()
@@ -259,23 +259,28 @@ class EngineManager(private val ctx: Context) {
     }
 
     private fun getTextFileOffset(b: ByteArray): Int? = try {
-        if (b.size < 64 || b[0] != 0x7f.toByte() || b[1] != 'E'.code.toByte()) return null
-        val eShentOff = le64(b, 40).toInt()
-        val eShentSize = le16(b, 58).toInt()
-        val eShnum = le16(b, 60).toInt()
-        val eShstrndx = le16(b, 62).toInt()
-        if (eShentOff <= 0 || eShentSize < 64 || eShnum <= 0) return null
-        val strOff = eShentOff + eShstrndx * eShentSize
-        val strTabOff = le64(b, strOff + 24).toInt()
-        for (i in 0 until eShnum) {
-            val sh = eShentOff + i * eShentSize
-            val nameIdx = le32(b, sh)
-            var end = strTabOff + nameIdx
-            while (end < b.size && b[end] != 0.toByte()) end++
-            val name = String(b, strTabOff + nameIdx, end - (strTabOff + nameIdx), Charsets.US_ASCII)
-            if (name == ".text") return le64(b, sh + 24).toInt()
+        if (b.size < 64 || b[0] != 0x7f.toByte() || b[1] != 'E'.code.toByte()) null
+        else {
+            val eShentOff = le64(b, 40).toInt()
+            val eShentSize = le16(b, 58)
+            val eShnum = le16(b, 60)
+            val eShstrndx = le16(b, 62)
+            if (eShentOff <= 0 || eShentSize < 64 || eShnum <= 0) null
+            else {
+                val strOff = eShentOff + eShstrndx * eShentSize
+                val strTabOff = le64(b, strOff + 24).toInt()
+                var found: Int? = null
+                for (i in 0 until eShnum) {
+                    val sh = eShentOff + i * eShentSize
+                    val nameIdx = le32(b, sh)
+                    var end = strTabOff + nameIdx
+                    while (end < b.size && b[end] != 0.toByte()) end++
+                    val name = String(b, strTabOff + nameIdx, end - (strTabOff + nameIdx), Charsets.US_ASCII)
+                    if (name == ".text") { found = le64(b, sh + 24).toInt(); break }
+                }
+                found
+            }
         }
-        null
     } catch (e: Exception) { null }
 
     private fun le16(b: ByteArray, o: Int): Int =

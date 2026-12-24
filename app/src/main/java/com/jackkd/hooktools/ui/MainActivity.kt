@@ -880,12 +880,9 @@ fun EngineTab(
 
         Text("使用说明", fontSize = 15.sp)
         Text(
-            "1. 本 App 不内置引擎，先用上面任一方式安装 frida-inject
-" +
-            "2. 点【检测 Root】确认 Magisk 已授权本 App
-" +
-            "3. 到【脚本】页编辑脚本、绑定目标应用、点注入
-" +
+            "1. 本 App 不内置引擎，先用上面任一方式安装 frida-inject\n" +
+            "2. 点【检测 Root】确认 Magisk 已授权本 App\n" +
+            "3. 到【脚本】页编辑脚本、绑定目标应用、点注入\n" +
             "4. 云端下载自动并行测速 8 条线路选最快，下载后自动解压+patch tcgetattr",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
