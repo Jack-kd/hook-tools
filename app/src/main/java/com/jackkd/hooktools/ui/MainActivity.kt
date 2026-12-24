@@ -782,6 +782,8 @@ fun EngineTab(
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(com.jackkd.hooktools.engine.EngineManager.Progress()) }
     var notes by remember { mutableStateOf(listOf<String>()) }
+    var showPicker by remember { mutableStateOf(false) }
+    var candidates by remember { mutableStateOf(listOf<String>()) }
 
     LaunchedEffect(Unit) {
         onEngineFileCallback { uri ->
@@ -827,12 +829,27 @@ fun EngineTab(
 
         // ===== 来源 1：导入本地引擎 =====
         Text("方式一：导入本地引擎", fontSize = 16.sp)
-        Text("支持 frida-inject 二进制或 .xz 压缩包，自动解压并 patch", fontSize = 12.sp,
+        Text("内置选择器直接读取 /sdcard（无需系统文件 App），自动解压并 patch", fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(6.dp))
-        OutlinedButton(onClick = onPickEngineFile, Modifier.fillMaxWidth(), enabled = !busy) {
+        Button(onClick = {
+            scope.launch {
+                busy = true
+                candidates = emptyList()
+                progress = com.jackkd.hooktools.engine.EngineManager.Progress(text = "正在扫描 /sdcard 引擎文件...")
+                candidates = engineManager.listEngineCandidates()
+                busy = false
+                showPicker = true
+                if (candidates.isEmpty())
+                    Toast.makeText(ctx, "未找到引擎文件，可用下方系统选择器或云端下载", Toast.LENGTH_LONG).show()
+            }
+        }, Modifier.fillMaxWidth(), enabled = !busy) {
             Icon(Icons.Default.FolderOpen, null)
-            Spacer(Modifier.width(8.dp)); Text("选择引擎文件导入")
+            Spacer(Modifier.width(8.dp)); Text("从手机存储选择引擎（内置）")
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(onClick = onPickEngineFile, Modifier.fillMaxWidth(), enabled = !busy) {
+            Text("备用：调用系统/第三方文件选择器", fontSize = 12.sp)
         }
         Spacer(Modifier.height(16.dp))
 
@@ -924,5 +941,49 @@ fun EngineTab(
             "4. 云端下载自动并行测速 8 条线路选最快，下载后自动解压+patch tcgetattr",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+
+    if (showPicker) {
+        Dialog(onDismissRequest = { showPicker = false }) {
+            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(0.8f)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("选择引擎文件", fontSize = 18.sp)
+                    Text("扫描 /sdcard 下的 frida-inject / .xz 文件", fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(Modifier.fillMaxSize().weight(1f)) {
+                        items(candidates) { path ->
+                            Card(Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                .clickable {
+                                    showPicker = false
+                                    scope.launch {
+                                        busy = true
+                                        notes = emptyList()
+                                        progress = com.jackkd.hooktools.engine.EngineManager.Progress(text = "正在导入: $path")
+                                        val r = engineManager.importFromPath(path) { t ->
+                                            progress = progress.copy(text = t)
+                                        }
+                                        busy = false
+                                        notes = r.detail
+                                        ready = engineManager.isReady()
+                                        version = if (ready) engineManager.engineVersion() else "未安装"
+                                        onReadyChange(ready)
+                                        Toast.makeText(ctx, r.message, Toast.LENGTH_LONG).show()
+                                    }
+                                },
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                                Column(Modifier.padding(10.dp)) {
+                                    Text(path.substringAfterLast('/'), fontSize = 14.sp)
+                                    Text(path, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { showPicker = false }, Modifier.fillMaxWidth()) { Text("关闭") }
+                }
+            }
+        }
     }
 }

@@ -64,6 +64,67 @@ class EngineManager(private val ctx: Context) {
         val percent: Int = 0
     )
 
+    /** 用 Root 列出 /sdcard 下可能的引擎文件（不依赖任何文件选择器 App） */
+    fun listEngineCandidates(): List<String> = runCatching {
+        val cmd = "find /sdcard -maxdepth 5 -type f \\( -iname '*frida*' -o -iname '*.xz' \\) 2>/dev/null | head -60"
+        val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+        val out = p.inputStream.bufferedReader().use { it.readText() }
+        p.waitFor(10, TimeUnit.SECONDS); p.destroy()
+        out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }.getOrDefault(emptyList())
+
+    /** 列出某个目录内容（Root），用于手动浏览 */
+    fun listDir(path: String): List<String> = runCatching {
+        val safe = path.replace("'", "'\\''")
+        val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "ls -1 '$safe' 2>/dev/null"))
+        val out = p.inputStream.bufferedReader().use { it.readText() }
+        p.waitFor(5, TimeUnit.SECONDS); p.destroy()
+        out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }.getOrDefault(emptyList())
+
+    /** 用 Root 复制选中的文件路径到内部临时文件，再走流式解压+patch */
+    suspend fun importFromPath(path: String, onProgress: (String) -> Unit = {}): Result = withContext(Dispatchers.IO) {
+        val notes = mutableListOf<String>()
+        try {
+            val safe = path.replace("'", "'\\''")
+            val tmp = File(ctx.filesDir, "engine_download.tmp")
+            if (tmp.exists()) tmp.delete()
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "cp '$safe' '${tmp.absolutePath}'"))
+            val err = p.errorStream.bufferedReader().use { it.readText() }
+            val code = if (p.waitFor(30, TimeUnit.SECONDS)) p.exitValue() else -1
+            p.destroy()
+            if (code != 0 || !tmp.exists() || tmp.length() < 100_000) {
+                return@withContext Result(false, "复制失败 (exit=$code): ${err.take(200)}", notes)
+            }
+            onProgress("已读取 ${tmp.length() / 1024 / 1024}MB，正在处理...")
+            val isXz = path.endsWith(".xz", true) || isXzMagic(tmp)
+            val bin = if (isXz) {
+                onProgress("检测到 XZ 压缩，正在解压...")
+                val out = File(ctx.filesDir, "engine_unpacked.tmp")
+                if (out.exists()) out.delete()
+                XZInputStream(tmp.inputStream().buffered(65536)).use { xz ->
+                    out.outputStream().use { o -> xz.copyTo(o, 65536) }
+                }
+                tmp.delete()
+                out
+            } else tmp
+            if (bin.length() < 100_000) {
+                bin.delete()
+                return@withContext Result(false, "文件过小，不是有效的 frida-inject 引擎", notes)
+            }
+            notes.add("来源: $path")
+            notes.add("引擎大小: ${bin.length()} bytes")
+            notes.add(patchTcgetattr(bin))
+            if (engineFile.exists()) engineFile.delete()
+            if (!bin.renameTo(engineFile)) { bin.copyTo(engineFile, overwrite = true); bin.delete() }
+            engineFile.setExecutable(true)
+            notes.add("版本: ${engineVersion()}")
+            Result(true, "引擎导入成功 (${engineVersion()})", notes)
+        } catch (e: Throwable) {
+            Result(false, "导入失败: ${e.javaClass.simpleName}: ${e.message}", notes)
+        }
+    }
+
     /** 从用户选择的文件导入引擎（可能是 .xz 或已解压二进制） */
     suspend fun importFromFile(uri: Uri, onProgress: (String) -> Unit = {}): Result = withContext(Dispatchers.IO) {
         val notes = mutableListOf<String>()
